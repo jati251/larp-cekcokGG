@@ -14,6 +14,9 @@ use larp_shader::emit::{self, host};
 
 use super::{VertexStubs, check_pipeline, lock, open_host, worker_threads};
 
+#[cfg(windows)]
+mod working_set;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum PrepareMode {
     /// Translate shaders without the additional D3D12 pipeline checks.
@@ -180,16 +183,18 @@ impl Queue {
 
     // A stalled driver can keep every active worker from reporting progress.
     // Share the limit listener, but keep a separate deadline so limit changes
-    // cannot starve slow batches. Never call either sink under the queue lock.
+    // cannot starve slow batches. Never call a callback under the queue lock.
     fn report_status(
         &self,
         interval: Duration,
         mut report: impl FnMut(String),
         mut progress: impl FnMut(),
+        mut recover_ram: impl FnMut(),
     ) {
         let mut reported = None;
         let mut next_limit = Instant::now();
         let mut next_progress = next_limit + interval;
+        let mut scan_finished = false;
         let mut q = lock(&self.state);
         loop {
             let now = Instant::now();
@@ -212,13 +217,24 @@ impl Queue {
             if q.aborted || (drained && q.active == 0) {
                 return;
             }
-            if now >= next_progress {
-                if q.closed {
-                    drop(q);
-                    progress();
-                    q = lock(&self.state);
+            // The scanner and the compiler run together. Check at EOF and
+            // on the existing timer, including while discovery is blocked
+            // on queue space. Never trim under the admission lock.
+            let tick = now >= next_progress;
+            if tick || (q.closed && !scan_finished) {
+                scan_finished = q.closed;
+                let ram_limited = !drained && matches!(q.limit, Some((MemoryLimit::Ram, _)));
+                drop(q);
+                if ram_limited {
+                    recover_ram();
                 }
-                next_progress = Instant::now() + interval;
+                if tick {
+                    if scan_finished {
+                        progress();
+                    }
+                    next_progress = Instant::now() + interval;
+                }
+                q = lock(&self.state);
                 continue;
             }
             let deadline = if q.limit == reported {
@@ -499,7 +515,20 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     let ((total, hashing), discovery) = std::thread::scope(|scope| -> Result<_> {
         let _producer = Close(&queue);
         std::thread::Builder::new().name("larp-prepare-limits".into()).spawn_scoped(scope, || {
-            queue.report_status(PROGRESS_INTERVAL, print_status, || lock(&stats).report(print_status));
+            #[cfg(windows)]
+            let mut recovery = working_set::Recovery::default();
+            queue.report_status(
+                PROGRESS_INTERVAL,
+                print_status,
+                || lock(&stats).report(print_status),
+                || {
+                    // The last admission sample may be stale after a long driver call.
+                    #[cfg(windows)]
+                    if pipelines && recovery.try_trim(|| slots().1) {
+                        queue.ready.notify_all();
+                    }
+                },
+            );
         })?;
         super::spawn_workers(scope, threads, || {
             let _worker = Close(&queue);
@@ -710,7 +739,7 @@ mod tests {
         stats.total = Some(1);
         stats.report(&mut emit);
         drop(Close(&queue));
-        queue.report_status(PROGRESS_INTERVAL, |_| unreachable!(), || unreachable!());
+        queue.report_status(PROGRESS_INTERVAL, |_| unreachable!(), || unreachable!(), || unreachable!());
         stats.record(None, PipelineCheck::NotRequested);
         stats.report_completion(emit);
         assert_eq!(lines, ["PROGRESS 0/1", "PROGRESS 1/1"]);
@@ -741,7 +770,7 @@ mod tests {
                 q.report_status(Duration::from_millis(10), |_| unreachable!(), || {
                     lock(s).report(emit);
                     let _ = tx.send(());
-                });
+                }, || unreachable!());
             });
             let tick = rx.recv_timeout(Duration::from_secs(3));
             queue.finish(job.capacity());
@@ -798,7 +827,7 @@ mod tests {
                         let _ = resume.recv_timeout(timeout);
                     }
                     lock(s).report(emit);
-                });
+                }, || unreachable!());
             });
             let observed = rx.recv_timeout(timeout);
             let snapshot = lock(&lines).clone();
@@ -829,7 +858,7 @@ mod tests {
             let (done_tx, done_rx) = channel();
             let q = &queue;
             scope.spawn(move || {
-                q.report_status(Duration::from_secs(30), |line| limit_tx.send(line).unwrap(), || {});
+                q.report_status(Duration::from_secs(30), |line| limit_tx.send(line).unwrap(), || {}, || unreachable!());
                 let _ = done_tx.send(());
             });
             let limit = limit_rx.recv_timeout(timeout);
@@ -851,6 +880,38 @@ mod tests {
     }
 
     #[test]
+    fn ram_recovery_runs_outside_the_queue_lock_during_discovery_and_at_eof() {
+        use std::sync::mpsc::channel;
+
+        for at_eof in [false, true] {
+            let queue = Queue::default();
+            for n in [1, 2] {
+                queue.push(vec![n], blake3::hash(&[n]), || 8, || {}).unwrap();
+            }
+            let first = queue.take(&|| (1, Some(MemoryLimit::Ram))).unwrap();
+            if at_eof {
+                drop(Close(&queue));
+            }
+            // At EOF recovery must not wait for the next progress tick.
+            let interval = if at_eof { Duration::from_secs(60) } else { Duration::from_millis(10) };
+            let (tx, rx) = channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    queue.report_status(interval, |_| {}, || {}, || {
+                        let _ = tx.send(queue.state.try_lock().is_ok());
+                    });
+                });
+                let unlocked = rx.recv_timeout(Duration::from_secs(3));
+                queue.finish(first.0.capacity());
+                let last = queue.take(&|| (2, None)).unwrap();
+                queue.finish(last.0.capacity());
+                drop(Close(&queue));
+                assert_eq!(unlocked, Ok(true));
+            });
+        }
+    }
+
+    #[test]
     fn compile_limit_reports_changes_without_any_completion() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::mpsc::channel;
@@ -866,7 +927,7 @@ mod tests {
         let phase = AtomicUsize::new(0);
         let (tx, rx) = channel();
         std::thread::scope(|scope| {
-            scope.spawn(|| queue.report_status(PROGRESS_INTERVAL, |line| tx.send(line).unwrap(), || {}));
+            scope.spawn(|| queue.report_status(PROGRESS_INTERVAL, |line| tx.send(line).unwrap(), || {}, || {}));
             let last = scope.spawn(|| {
                 let _worker = Close(&queue);
                 queue.take(&|| match phase.load(Ordering::Acquire) {
