@@ -468,13 +468,17 @@ fn download_verified_zip(
         downloaded,
         total,
     );
+    verify_checksum(hasher, &expected_hash)?;
+    Ok(temp)
+}
+
+fn verify_checksum(hasher: Sha256, expected_hash: &str) -> Result<()> {
     let actual_hash = format!("{:x}", hasher.finalize());
     ensure!(
-        actual_hash.eq_ignore_ascii_case(&expected_hash),
+        actual_hash.eq_ignore_ascii_case(expected_hash),
         "SHA-256 mismatch for {ASSET_NAME}: expected {expected_hash}, got {actual_hash}"
     );
-
-    Ok(temp)
+    Ok(())
 }
 
 // Restrict shader-pack extraction to an explicit safe allowlist of current and
@@ -775,9 +779,53 @@ impl UpdateTarget<'_> {
     }
 }
 
+/// Try the other host once, running the entire verification path again.
+/// Keep the selected tag even if a newer release appears during download.
+fn download_with_fallback<T>(
+    info: UpdateInfo,
+    mut download: impl FnMut(&UpdateInfo) -> Result<T>,
+) -> Result<(UpdateInfo, T)> {
+    match download(&info) {
+        Ok(package) => Ok((info, package)),
+        // GitHub answered the check but the download failed: take the same
+        // version from the mirror, verified against the mirror's checksums.
+        Err(github) if info.source == Source::GitHub.name() => {
+            let mirror = history::release(Source::Mirror, Some(&format!("v{}", info.latest_version))).map_err(|e| {
+                anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
+            })?;
+            ensure!(
+                mirror.latest_version == info.latest_version,
+                "Download from GitHub failed ({github:#}); the mirror does not have v{} yet",
+                info.latest_version
+            );
+            let package = download(&mirror)
+                .with_context(|| format!("GitHub download failed ({github:#}), then mirror download failed"))?;
+            Ok((mirror, package))
+        }
+        // A rate-limited GitHub API can still leave release downloads
+        // available. Use GitHub's checksums and discard the mirror's size.
+        Err(mirror) if info.source == Source::Mirror.name() => {
+            let page = Source::GitHub.page();
+            let tag = format!("v{}", info.latest_version);
+            let github = UpdateInfo {
+                asset_url: Some(format!("{page}/download/{tag}/{ASSET_NAME}")),
+                asset_size: None,
+                checksums_url: Some(format!("{page}/download/{tag}/{CHECKSUMS_NAME}")),
+                release_url: format!("{page}/tag/{tag}"),
+                source: Source::GitHub.name().to_owned(),
+                ..info
+            };
+            let package = download(&github)
+                .with_context(|| format!("git.gtahub.st download failed ({mirror:#}), then GitHub download failed"))?;
+            Ok((github, package))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Resolve the selected tag again. Only the official release hosts determine what to install.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
-    let mut info = match version {
+    let info = match version {
         Some(tag) => history::rollback(tag)?,
         None => check()?,
     };
@@ -801,26 +849,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
         let archive = temp.reopen().context("Reopening downloaded update archive")?;
         Ok((install::unpack(archive, version)?, shaders))
     };
-    let (package, shaders) = match download(&info) {
-        Ok(package) => package,
-        // GitHub answered the check but the download failed: take the same
-        // version from the mirror, verified against the mirror's checksums.
-        Err(github) if info.source == Source::GitHub.name() => {
-            let mirror = history::release(Source::Mirror, Some(&format!("v{}", info.latest_version))).map_err(|e| {
-                anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
-            })?;
-            ensure!(
-                mirror.latest_version == info.latest_version,
-                "Download from GitHub failed ({github:#}); the mirror does not have v{} yet",
-                info.latest_version
-            );
-            let package = download(&mirror)
-                .with_context(|| format!("GitHub download failed ({github:#}), then mirror download failed"))?;
-            info = mirror;
-            package
-        }
-        Err(error) => return Err(error),
-    };
+    let (info, (package, shaders)) = download_with_fallback(info, download)?;
 
     let transaction = begin_file_transaction()?;
     emit_progress(
@@ -849,6 +878,65 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
 
 #[cfg(test)]
 mod tests {
+    fn mirror_release() -> UpdateInfo {
+        let page = Source::Mirror.page();
+        UpdateInfo {
+            current_version: "0.7.6".into(),
+            latest_version: "0.7.7".into(),
+            update_available: true,
+            release_name: "v0.7.7".into(),
+            release_url: format!("{page}/tag/v0.7.7"),
+            notes: "notes".into(),
+            asset_url: Some(format!("{page}/download/v0.7.7/{ASSET_NAME}")),
+            asset_size: Some(1234),
+            checksums_url: Some(format!("{page}/download/v0.7.7/{CHECKSUMS_NAME}")),
+            source: Source::Mirror.name().into(),
+        }
+    }
+
+    #[test]
+    fn mirror_timeout_retries_same_tag_with_github_checksums() {
+        let mut attempts = Vec::new();
+        let (info, ()) = download_with_fallback(mirror_release(), |info| {
+            attempts.push(info.source.clone());
+            if attempts.len() == 1 {
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+            }
+            let base = "https://github.com/skuza-oss/vodka/releases/download/v0.7.7";
+            assert_eq!(info.asset_url, Some(format!("{base}/{ASSET_NAME}")));
+            assert_eq!(info.checksums_url, Some(format!("{base}/{CHECKSUMS_NAME}")));
+            assert!(allowed_update_url(info.asset_url.as_deref().unwrap()));
+            assert!(allowed_update_url(info.checksums_url.as_deref().unwrap()));
+            assert_eq!(info.asset_size, None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(attempts, ["git.gtahub.st", "GitHub"]);
+        assert_eq!(info.source, "GitHub");
+        assert_eq!(info.release_url, "https://github.com/skuza-oss/vodka/releases/tag/v0.7.7");
+        assert_eq!(info.latest_version, "0.7.7");
+        assert_eq!(info.notes, "notes");
+    }
+
+    #[test]
+    fn github_fallback_rejects_checksum_mismatch() {
+        let mut attempts = 0;
+        let error = download_with_fallback(mirror_release(), |info| {
+            attempts += 1;
+            if info.source == Source::Mirror.name() {
+                bail!("mirror archive timed out");
+            }
+            let sums = format!("{:x}  {ASSET_NAME}", Sha256::digest(b"github archive"));
+            let expected = parse_checksum(&sums, ASSET_NAME).unwrap();
+            verify_checksum(Sha256::new_with_prefix(b"mirror archive"), &expected)
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 2);
+        let message = format!("{error:#}");
+        assert!(message.contains("mirror archive timed out"));
+        assert!(message.contains("SHA-256 mismatch"));
+    }
+
     #[test]
     fn retry_only_broken_download_connections_once() {
         use std::io::{Error, ErrorKind};
