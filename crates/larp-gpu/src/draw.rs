@@ -2477,6 +2477,8 @@ impl State {
         self.invalidate_bundle_views();
         self.transient_tables.invalidate();
         self.memo.clear();
+        self.indirect_args_pin = None;
+        self.indirect_count_pin = None;
         self.input_vertex = None;
         self.input_index = None;
         self.input_copies.clear();
