@@ -1568,6 +1568,9 @@ impl Recording {
                                 && let Ok(mut ready) = READY.try_lock()
                                 && active.yield_excess(limit)
                             {
+                                if let Some(t) = inner.trace_mut() {
+                                    t.queued = Some(std::time::Instant::now());
+                                }
                                 ready.queue.push_back(self.clone());
                                 return None;
                             }
