@@ -12,19 +12,15 @@
 //! work. Both limits are per process, so the game keeps the normal search and
 //! its mods.
 
-use windows::{
-    Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories, SetDllDirectoryW},
-    core::w,
-};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 
 /// Call first in `main`, before anything can load a DLL or start a thread.
 pub(crate) fn restrict() {
-    // SAFETY: a documented flag and a constant string. An empty directory
-    // removes the working directory from the legacy search. If either call
-    // fails, the launcher still runs with the import protection.
+    // SAFETY: documented process-local flag; unlike SetDllDirectoryW, this is
+    // not inherited by child processes, so vodka.exe keeps normal mod search.
+    // If it fails, the launcher still runs with the import protection.
     unsafe {
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-        let _ = SetDllDirectoryW(w!(""));
     }
 }
 
