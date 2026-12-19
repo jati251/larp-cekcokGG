@@ -688,6 +688,9 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
 }
 
 fn main() {
+    // Before any DLL load: never pick up game mod proxies beside the launcher.
+    #[cfg(windows)]
+    platform::dll_search::restrict();
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some("--playtest-plan".as_ref()) {
         if let Err(error) = process::export_playtest_plan() {
