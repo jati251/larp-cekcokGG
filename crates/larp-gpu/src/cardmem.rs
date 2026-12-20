@@ -817,10 +817,9 @@ pub(crate) fn tight_budget() -> bool {
 }
 
 /// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+/// ([`share_pool`]) and tight-budget trims apply: covers up to 12 GB cards
+/// (whose DXGI budget is ~10.4–11.5 GiB).
+const SHARE_UNDER: u64 = 12 << 30;
 
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;

@@ -65,7 +65,7 @@ const MOST: u64 = 32 << 20;
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
-const SPARE_IDLE_MS: u64 = 5_000;
+const SPARE_IDLE_MS: u64 = 3_000;
 /// VGLALALA's vodka-rdna 9cd83d07: one sweep interval past the budget.
 const OVER_BUDGET_IDLE_MS: u64 = 1_000;
 
@@ -120,7 +120,7 @@ const CARD_KINDS: [Kind; 3] = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeome
 /// heap that still fits [`MOST`] to let a heap empty sooner.
 /// (LarpCity PR #5691.)
 const SMALL_CARD_HEAP: u64 = 32 << 20;
-const SMALL_CARD: u64 = 10 << 30;
+const SMALL_CARD: u64 = 13 << 30;
 
 /// The heap size for a card of `dedicated` bytes of its own memory (0:
 /// unknown).
@@ -298,8 +298,8 @@ static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 // It is independent of the texture arena, which itself needs upload heaps.
 static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
 const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-const UPLOAD_LIMIT: usize = 8;
-const UPLOAD_IDLE_MS: u64 = 10_000;
+const UPLOAD_LIMIT: usize = 4;
+const UPLOAD_IDLE_MS: u64 = 4_000;
 // Publish the entire reserve policy at once to growth and return paths.
 static UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(UPLOAD_LIMIT);
 static LOW_RAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -872,8 +872,8 @@ mod tests {
         assert!(!trim_upload(2, Some(20), 20, 1, true));
         assert!(trim_upload(1, Some(20), UPLOAD_IDLE_MS + 20, 1, true));
         assert_eq!(retire_on_return(1, 4, [2].into_iter()), Some(2));
-        assert_eq!(retire_on_return(UPLOAD_LIMIT, 8, 0..8), Some(8));
-        assert_eq!(retire_on_return(UPLOAD_LIMIT, 7, 0..7), None);
+        assert_eq!(retire_on_return(UPLOAD_LIMIT, UPLOAD_LIMIT, 0..UPLOAD_LIMIT), Some(UPLOAD_LIMIT));
+        assert_eq!(retire_on_return(UPLOAD_LIMIT, UPLOAD_LIMIT - 1, 0..(UPLOAD_LIMIT - 1)), None);
     }
 
     #[test]
@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn buffer_heap_override_preserves_placement_and_other_pools() {
-        for (dedicated, system) in [(0, HEAP), (8 << 30, 64 << 20), (12 << 30, HEAP)] {
+        for (dedicated, system) in [(0, HEAP), (8 << 30, 64 << 20), (12 << 30, 64 << 20), (16 << 30, HEAP)] {
             let automatic = heap_size_for(dedicated);
             for (raw, mb) in [(" 32 ", 32), ("64", 64), ("128", 128)] {
                 let card = card_heap_override(raw);

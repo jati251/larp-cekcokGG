@@ -102,12 +102,12 @@ const MAX_ORDER: usize = 20;
 // Adapted from ExzoTikStyle's larpcity/larp#6758. This replaces the
 // kept-page bitmap, so warm and buddy ownership never overlap.
 /// Maximum committed bytes retained in the per-order warm LIFO pool under healthy commit headroom.
-const WARM_CAP_NORMAL: u64 = 512 << 20;
+const WARM_CAP_NORMAL: u64 = 256 << 20;
 /// Reduced warm pool cap when system commit headroom drops below [`HEADROOM_LOW`].
 const WARM_CAP_LOW: u64 = 128 << 20;
 /// Warm pool cap when system commit headroom drops below [`HEADROOM_CRITICAL`].
 const WARM_CAP_CRITICAL: u64 = 0;
-const HEADROOM_LOW: u64 = 6 << 30;
+const HEADROOM_LOW: u64 = 8 << 30;
 const HEADROOM_CRITICAL: u64 = 3 << 30;
 const HEADROOM_REFRESH: Duration = Duration::from_millis(250);
 

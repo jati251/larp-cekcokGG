@@ -523,11 +523,7 @@ pub(crate) fn reserved() -> u64 {
 
 fn budget_gate_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_COPY_SLAB_BUDGET").is_ok_and(|v| v.trim() == "1");
-        tracing::info!(on, "perf: gate copy slab growth on card budget (LARP_COPY_SLAB_BUDGET)");
-        on
-    })
+    crate::perf_flags::env_bool(&ON, "LARP_COPY_SLAB_BUDGET", "gate copy slab growth on card budget")
 }
 
 fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) {
@@ -551,7 +547,7 @@ pub(crate) fn sweep() {
     let Some(f) = crate::cardmem::figures().filter(|f| f.budget != 0) else { return };
     let (ms, frames) = if f.used > f.target() {
         (2_000, 60)
-    } else if crate::cardmem::tight_budget() {
+    } else if crate::cardmem::tight_budget() || f.used > f.target().saturating_sub(512 << 20) {
         (10_000, 300)
     } else {
         return;
