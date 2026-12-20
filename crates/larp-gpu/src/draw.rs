@@ -6067,6 +6067,14 @@ impl State {
         self.host_roots[1] = 0;
     }
 
+    /// An internal pass bound its own descriptor heap and compute pipeline
+    /// (`crate::rt_shadow_unpack`): restore heaps, roots, and pipeline next use.
+    pub(crate) fn host_heaps_lost(&mut self) {
+        self.host_pipeline = 0;
+        self.host_roots = [0; 2];
+        self.host_heaps = [0; 2];
+    }
+
     /// `list` is a new host list that continues the title's list (it was
     /// cut at a wait for a memory value, `crate::list::cut`): a new host
     /// list has nothing set, so what the title set so far is marked to be

@@ -97,6 +97,9 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
     "LARP_MIP_BIAS",
+    "LARP_CONSOLE_PRESET",
+    "LARP_SUN_SHADOWS",
+    "LARP_TREE_LOD",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
 ];
@@ -366,6 +369,15 @@ pub(super) fn build(
     }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
+    }
+    if launch.console_preset != "auto" && !launch.console_preset.is_empty() {
+        child.env("LARP_CONSOLE_PRESET", &launch.console_preset);
+    }
+    if launch.sun_shadows != "off" && !launch.sun_shadows.is_empty() {
+        child.env("LARP_SUN_SHADOWS", &launch.sun_shadows);
+    }
+    if let Some(mult) = launch.tree_lod.filter(|&v| v > 1) {
+        child.env("LARP_TREE_LOD", mult.to_string());
     }
     // GPU crash diagnostics: the engine's device-removed data (DRED) switch,
     // set only when on. Not managed: a `LARP_D3D12_DRED` a user set by hand

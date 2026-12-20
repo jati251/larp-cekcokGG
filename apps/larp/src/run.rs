@@ -332,7 +332,71 @@ pub fn run(
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
-    crate::hooks::settings(&hash, image.base());
+    let image_size = image.info().size_of_image as usize;
+    crate::hooks::settings(&hash, image.base(), image_size);
+    // SAFETY: image is mapped for `image_size` bytes and no title threads run yet.
+    if let Err(e) = unsafe { larp_loader::glass_scene::install(&hash, image.base(), image_size) } {
+        tracing::warn!("glass_scene: not applied: {e}");
+    }
+    // SAFETY: as above.
+    unsafe { larp_loader::phone_exposure::install(&hash, image.base(), image_size) };
+    // Optional console preset override (e.g. LARP_CONSOLE_PRESET=ps5_pro).
+    // When PS5 Pro is selected, enlarge Pool 2 and transient RT pool pages first.
+    if let Some(preset) = larp_loader::console_preset::requested_from_env() {
+        if preset.needs_larger_pools() {
+            // SAFETY: image mapped for `image_size`, no title threads running yet.
+            unsafe { larp_loader::pool_sizes::install_ps5_pro(&hash, image.base(), image_size) };
+        }
+        // SAFETY: as above.
+        if let Err(e) = unsafe {
+            larp_loader::console_preset::install(&hash, image.base(), image_size, preset)
+        } {
+            tracing::warn!("console_preset: not applied: {e}");
+        }
+    }
+    // RT local shadow atlas unpack & secondary (hair/non-BVH) shadow composite.
+    // Safe to install universally: runtime hooks gate on `g_CRtShadows_Enabled != 0`.
+    fn record_rt_shadow_unpack(
+        ask: &larp_loader::rt_local_shadows::Ask,
+    ) -> larp_loader::rt_local_shadows::Recorded {
+        let sec = ask
+            .secondary
+            .map(|s| [s.primary_map, s.secondary_map, s.secondary_atlas]);
+        match larp_gpu::rt_shadow_unpack::record_raw(ask.list, ask.packed, ask.target, sec) {
+            larp_gpu::rt_shadow_unpack::Outcome::Nothing => {
+                larp_loader::rt_local_shadows::Recorded::Nothing
+            }
+            larp_gpu::rt_shadow_unpack::Outcome::Unpacked => {
+                larp_loader::rt_local_shadows::Recorded::Unpacked
+            }
+            larp_gpu::rt_shadow_unpack::Outcome::Composited => {
+                larp_loader::rt_local_shadows::Recorded::Composited
+            }
+        }
+    }
+    // SAFETY: image mapped for `image_size`, no title threads running yet.
+    unsafe {
+        larp_loader::rt_local_shadows::install(
+            &hash,
+            image.base(),
+            image_size,
+            record_rt_shadow_unpack,
+        );
+    }
+    // Optional universal sun shadow atlas / cascade enhancements (LARP_SUN_SHADOWS=high|long|ultra).
+    if let Some(cfg) = larp_loader::shadows::SunShadowConfig::from_env() {
+        // SAFETY: image mapped for `image_size`, no title threads running yet.
+        if let Err(e) = unsafe { larp_loader::shadows::install(&hash, image.base(), image_size, cfg) } {
+            tracing::warn!("shadows: not applied: {e}");
+        }
+    }
+    // Optional universal tree LOD distance multiplier (LARP_TREE_LOD=2..10).
+    if let Some(mult) = larp_loader::tree_lod::scale_from_env() {
+        // SAFETY: image mapped for `image_size`, no title threads running yet.
+        if let Err(e) = unsafe { larp_loader::tree_lod::install(&hash, image.base(), image_size, mult) } {
+            tracing::warn!("tree_lod: not applied: {e}");
+        }
+    }
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::population(&hash, image.base());

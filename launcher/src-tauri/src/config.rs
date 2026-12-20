@@ -100,6 +100,9 @@ where
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
     pub console: String,
+    pub console_preset: String,
+    pub sun_shadows: String,
+    pub tree_lod: Option<u8>,
     pub resolution: String,
     pub skip_intro: bool,
     pub stream_budget: Option<u64>,
@@ -179,6 +182,9 @@ impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
             console: "series-s".into(),
+            console_preset: "auto".into(),
+            sun_shadows: "off".into(),
+            tree_lod: None,
             resolution: DEFAULT.into(),
             skip_intro: true,
             stream_budget: None,
@@ -437,6 +443,18 @@ impl Config {
         ensure!(
             SUPPORTED_GAME_LANGUAGES.contains(&options.game_language.as_str()),
             "Choose a supported game language"
+        );
+        ensure!(
+            matches!(options.console_preset.as_str(), "auto" | "series_s" | "series_x" | "ps5" | "ps5_pro"),
+            "Choose a supported console graphics preset"
+        );
+        ensure!(
+            matches!(options.sun_shadows.as_str(), "off" | "high" | "long" | "ultra"),
+            "Choose a supported sun shadow mode"
+        );
+        ensure!(
+            options.tree_lod.is_none_or(|v| (1..=10).contains(&v)),
+            "Tree LOD multiplier must be between 1 and 10"
         );
         ensure!(
             options.mip_bias.is_none_or(f32::is_finite),

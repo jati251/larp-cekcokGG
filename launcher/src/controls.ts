@@ -288,6 +288,44 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'consolePreset',
+    label: 'Graphics Preset (presets.zmt)',
+    description:
+      'Override the title graphics preset (LARP_CONSOLE_PRESET). PS5 Pro enables Ultra BVH, RT sun shadows, RT local shadows (with denoiser 1/9 + unpack/composite fixes), High GI, and raises Pool 2/RT pool sizes.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto (Follow Console)'],
+      ['series_s', 'Xbox Series S'],
+      ['series_x', 'Xbox Series X'],
+      ['ps5', 'PS5'],
+      ['ps5_pro', 'PS5 Pro (Ultra RT)'],
+    ],
+  },
+  {
+    key: 'sunShadows',
+    label: 'Sun Shadow Atlas',
+    description:
+      'Universal D3D12 sun shadow enhancements (LARP_SUN_SHADOWS): 4K (4096×16384) atlas, C2 horizontal trim, extended cascade splits, and optional 4th-cascade Long Shadows.',
+    control: 'select',
+    choices: [
+      ['off', 'Default (2K Atlas)'],
+      ['high', 'High (4K Atlas + C2 Trim)'],
+      ['long', 'Long (Extended 4th Cascade)'],
+      ['ultra', 'Ultra (4K Atlas + Long Shadows)'],
+    ],
+  },
+  {
+    key: 'treeLod',
+    label: 'Tree LOD Multiplier',
+    description:
+      'Extends tree mesh detail distance while keeping billboard handoffs and map requests matched (LARP_TREE_LOD, 2–10×). Leave blank for default (1×).',
+    control: 'integer',
+    min: 1,
+    max: 10,
+    placeholder: 'Default (1×)',
+    unit: '×',
+  },
+  {
     key: 'mipBias',
     label: 'Texture Mip Bias',
     description:
@@ -529,7 +567,16 @@ export const postfxFields: string[] = [
 ]
 
 /** World detail, camera & population: applied live in-game. */
-export const worldFields: string[] = ['first_person', 'first_person_fov', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = [
+  'consolePreset',
+  'sunShadows',
+  'treeLod',
+  'first_person',
+  'first_person_fov',
+  'draw_scale',
+  'crowd_density',
+  'traffic_density',
+]
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [

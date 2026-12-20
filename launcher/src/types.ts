@@ -34,6 +34,9 @@ export interface Paths {
 
 export interface LaunchOptions {
   console: string
+  consolePreset: string
+  sunShadows: string
+  treeLod: number | null
   resolution: string
   skipIntro: boolean
   streamBudget: number | null

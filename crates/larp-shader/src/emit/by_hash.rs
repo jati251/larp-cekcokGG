@@ -160,10 +160,58 @@ fn code_rules_with(
         .filter(|r| r.every_host || super::host_uses_wave32())
 }
 
+#[path = "by_hash/sha256.rs"]
+mod sha256;
+
+#[path = "by_hash/rt_shadow_denoise.rs"]
+mod rt_shadow_denoise;
+
+/// Screen probe temporal resolve with reflective caustics (`845c3237`, ported from PengVIn).
+/// Low GI supplies `+0` at `b3+0x8c` (`s27`), leaving the best similarity (`v47`) at 0 and
+/// capping history age at 1 frame even for perfect depth/material matches.
+/// Branch from the multiply at `0xc14` to the `s_code_end` padding at `0x1c8c`, skip that
+/// multiply when `s27 == 0`, and branch back to `0xc18`. `SCC` is overwritten by
+/// `s_andn2_b32` at `0xc20` before its next read.
+const TEMPORAL_RESOLVE_LEN: usize = 7552;
+const TEMPORAL_RESOLVE_SHA256: [u8; 32] = [
+    0x7a, 0x78, 0x4d, 0x90, 0xaa, 0x8c, 0xfd, 0x01, 0x54, 0x5f, 0x1d, 0xc8, 0xa0, 0xaf, 0x08, 0x32,
+    0x08, 0xbd, 0x5f, 0x50, 0x70, 0xfc, 0x6b, 0x53, 0x48, 0xbc, 0xfa, 0x29, 0x5c, 0x6c, 0x37, 0x76,
+];
+const TEMPORAL_RESOLVE_MUL: usize = 0x0c14;
+const TEMPORAL_RESOLVE_TAIL: usize = 0x1c8c;
+
+fn is_temporal_resolve_low_gi(code: &[u8]) -> bool {
+    code.len() == TEMPORAL_RESOLVE_LEN && sha256::digest(code) == TEMPORAL_RESOLVE_SHA256
+}
+
+fn s_branch(at: usize, to: usize) -> u32 {
+    0xbf82_0000 | (((to as i32 - at as i32 - 4) / 4) as u16 as u32)
+}
+
+fn apply_temporal_resolve_low_gi(code: &mut [u8]) -> bool {
+    if !is_temporal_resolve_low_gi(code) {
+        return false;
+    }
+    let mul_word = &code[TEMPORAL_RESOLVE_MUL..TEMPORAL_RESOLVE_MUL + 4].to_vec();
+    let tail = TEMPORAL_RESOLVE_TAIL;
+    code[TEMPORAL_RESOLVE_MUL..TEMPORAL_RESOLVE_MUL + 4]
+        .copy_from_slice(&s_branch(TEMPORAL_RESOLVE_MUL, tail).to_le_bytes());
+    code[tail..tail + 4].copy_from_slice(&0xbf06_801bu32.to_le_bytes()); // s_cmp_eq_u32 s27, 0
+    code[tail + 4..tail + 8].copy_from_slice(&0xbf85_0001u32.to_le_bytes()); // s_cbranch_scc1 +1
+    code[tail + 8..tail + 12].copy_from_slice(mul_word);
+    code[tail + 12..tail + 16]
+        .copy_from_slice(&s_branch(tail + 12, TEMPORAL_RESOLVE_MUL + 4).to_le_bytes());
+    true
+}
+
 /// Apply the active rules to the program's GFX10 code as stored.
 pub(crate) fn replace_code(code: &mut [u8]) {
     let rules: Vec<&Code> = code_rules(code).collect();
     apply_code_rules(code, rules);
+    apply_temporal_resolve_low_gi(code);
+    if let Some(fix) = rt_shadow_denoise::apply(code) {
+        let _ = fix;
+    }
 }
 
 fn apply_code_rules(code: &mut [u8], rules: impl IntoIterator<Item = &'static Code>) {
@@ -916,8 +964,21 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     let h = hash(&c);
     let mut f = Feed(blake3::Hasher::new());
     // Hash the stored code once for both the replacements and their LDS allocation.
-    let mut any = super::translated_program(&c)
-        .is_ok_and(|p| feed_code(&mut f, p.code.len(), code_key(&p.code)));
+    let mut any = super::translated_program(&c).is_ok_and(|p| {
+        let mut hit = feed_code(&mut f, p.code.len(), code_key(&p.code));
+        if is_temporal_resolve_low_gi(&p.code) {
+            f.u64(13);
+            f.u32(TEMPORAL_RESOLVE_MUL as u32);
+            f.u32(TEMPORAL_RESOLVE_TAIL as u32);
+            hit = true;
+        }
+        if let Some(fix) = rt_shadow_denoise::match_fix(&p.code) {
+            f.u64(14);
+            f.u32(fix.program);
+            hit = true;
+        }
+        hit
+    });
     // [`TABLE`], by the code's key
     let r = rules(&c);
     if r != Rules::default() {
@@ -1274,5 +1335,32 @@ mod tiled_shadow_tests {
             Some(&OptProfile::Aggressive)
         );
         assert_eq!(parsed.wildcard, Some(OptProfile::Standard));
+    }
+
+    #[test]
+    fn sha256_matches_fips_vector() {
+        let got = super::sha256::digest(b"abc");
+        let want: [u8; 32] = [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+            0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+            0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+            0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn temporal_resolve_low_gi_branches_land_cleanly() {
+        let to_tail = super::s_branch(super::TEMPORAL_RESOLVE_MUL, super::TEMPORAL_RESOLVE_TAIL);
+        let back = super::s_branch(super::TEMPORAL_RESOLVE_TAIL + 12, super::TEMPORAL_RESOLVE_MUL + 4);
+        assert_eq!(to_tail & 0xffff_0000, 0xbf82_0000);
+        assert_eq!(back & 0xffff_0000, 0xbf82_0000);
+        let fwd = (to_tail as u16 as i16) as i32 * 4 + 4;
+        let rev = (back as u16 as i16) as i32 * 4 + 4;
+        assert_eq!(super::TEMPORAL_RESOLVE_MUL as i32 + fwd, super::TEMPORAL_RESOLVE_TAIL as i32);
+        assert_eq!(
+            (super::TEMPORAL_RESOLVE_TAIL + 12) as i32 + rev,
+            (super::TEMPORAL_RESOLVE_MUL + 4) as i32
+        );
     }
 }

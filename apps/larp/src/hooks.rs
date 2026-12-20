@@ -2310,7 +2310,6 @@ pub fn stream_band_choice(blake3_hex: &str, base: usize) {
 
 /// `frame_settings_mgr_apply` and `frame_settings_mgr_update` as they were.
 static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
-#[cfg(feature = "diagnostics")]
 static SETTINGS_UPDATE: AtomicUsize = AtomicUsize::new(0);
 /// `frame_settings_mgr_needs_update` as it was.
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
@@ -2329,16 +2328,20 @@ extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) 
     original(manager, settings, flag)
 }
 
-/// In place of `frame_settings_mgr_update(manager)`, in a diagnostics
-/// build: counted (`larp_hle::settings`). The function takes its one
-/// argument in rcx and returns in al.
-#[cfg(feature = "diagnostics")]
+/// In place of `frame_settings_mgr_update(manager)`: counted in diagnostics
+/// builds (`larp_hle::settings`), and keeps the pending flag raised while
+/// `hdr_calibration` waits for renderer init stage 2. The function takes its
+/// one argument in rcx and returns in al.
 extern "system" fn settings_updated(manager: usize) -> u64 {
+    #[cfg(feature = "diagnostics")]
     // SAFETY: the title's settings manager.
     unsafe { larp_hle::settings::updating(manager) };
     // SAFETY: the function as it was, with its argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(SETTINGS_UPDATE.load(Ordering::Acquire)) };
-    original(manager)
+    let result = original(manager);
+    // SAFETY: the title's settings manager.
+    unsafe { larp_loader::hdr_calibration::on_update_exit(manager) };
+    result
 }
 
 /// In place of `frame_settings_mgr_needs_update(manager)`, the condition
@@ -2702,7 +2705,7 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
 /// among them the frame-rate cap of `LARP_FRAME_RATE`) reach the title
 /// at its own points. Call before the title runs, after the settings are
 /// loaded.
-pub fn settings(blake3_hex: &str, base: usize) {
+pub fn settings(blake3_hex: &str, base: usize, image_size: usize) {
     let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.settings.as_ref()) else {
         tracing::warn!("hook: none for this build (frame_settings_mgr_apply): the title's settings are not changed");
         return;
@@ -2733,15 +2736,23 @@ pub fn settings(blake3_hex: &str, base: usize) {
             false
         }
     };
-    #[cfg(feature = "diagnostics")]
-    {
+    let hdr_wanted = larp_gpu::hdr::hdr_enabled();
+    if cfg!(feature = "diagnostics") || hdr_wanted {
         let f = &m.update;
-        // SAFETY: as above.
+        // SAFETY: as above; `settings_updated` is shared by diagnostics counting
+        // and `hdr_calibration` so `m.update` is never detoured twice.
         match unsafe {
             larp_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_updated as *const () as usize, &SETTINGS_UPDATE)
         } {
-            Ok(()) => tracing::debug!("hook: frame_settings_mgr_update at title+{:#x} (counted)", f.rva),
-            Err(e) => tracing::debug!("settings: frame_settings_mgr_update at title+{:#x} not placed: {e}; its calls are not counted", f.rva),
+            Ok(()) => {
+                tracing::debug!("hook: frame_settings_mgr_update at title+{:#x}", f.rva);
+                if hdr_wanted {
+                    // SAFETY: image mapped at `base` for `image_size`, no title thread yet,
+                    // and `m.update` is now hooked to keep held pending flags raised.
+                    unsafe { larp_loader::hdr_calibration::install(blake3_hex, base, image_size) };
+                }
+            }
+            Err(e) => tracing::debug!("settings: frame_settings_mgr_update at title+{:#x} not placed: {e}; HDR calibration wait and update count disabled", f.rva),
         }
     }
     larp_hle::settings::hooked(m, live);

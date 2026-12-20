@@ -8,6 +8,9 @@ import type { BindingsPayload, Bootstrap, Hardware, LaunchOptions, Package, Setu
 if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)) {
   const defaultLaunch: LaunchOptions = {
     console: 'series-s',
+    consolePreset: 'auto',
+    sunShadows: 'off',
+    treeLod: null,
     resolution: '2560x1440',
     skipIntro: true,
     streamBudget: null,
