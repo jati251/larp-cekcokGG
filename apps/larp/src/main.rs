@@ -276,6 +276,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
     larp_core::logging::init();
+    larp_gpu::overlay::perf::set_version(env!("CARGO_PKG_VERSION"));
     struct LogFlushGuard;
     impl Drop for LogFlushGuard {
         fn drop(&mut self) {

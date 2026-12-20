@@ -18,7 +18,26 @@
 //! second a worker makes and draws the panel from the recorded times, the
 //! frame line's figures ([`second`]), and the system's memory queries.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+static APP_VERSION: OnceLock<String> = OnceLock::new();
+
+/// Sets the version shown in the overlay title badge (e.g. from `apps/larp`'s
+/// `env!("CARGO_PKG_VERSION")`).
+pub fn set_version(version: &str) {
+    let trimmed = version.trim().trim_start_matches('v');
+    if !trimmed.is_empty() {
+        let _ = APP_VERSION.set(format!("[v{trimmed}]"));
+    }
+}
+
+fn version_badge() -> &'static str {
+    APP_VERSION
+        .get()
+        .map(String::as_str)
+        .unwrap_or(concat!("[v", env!("CARGO_PKG_VERSION"), "]"))
+}
 
 /// The panel's size: off, simple (FPS, frame time, 1% low), or full.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -855,7 +874,7 @@ mod sampler {
             } else {
                 vec![span(0, hdr, Tone::Heading)]
             };
-            title_spans.push(right("[v0.7.5]", Tone::Dim));
+            title_spans.push(right(super::version_badge(), Tone::Dim));
             let mut rows = vec![
                 Row { band: Band::Title, spans: title_spans },
                 Row { band: Band::Head, spans: head },
@@ -1086,7 +1105,7 @@ mod sampler {
     #[test]
     fn profile_headers_fit_alongside_version_badge() {
         use crate::console::Console;
-        let badge_len = "[v0.7.5]".chars().count() as u16;
+        let badge_len = super::version_badge().chars().count() as u16;
         for console in [Console::SeriesS, Console::SeriesX] {
             let left = profile_header(console).chars().count() as u16;
             assert!(

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.4 — PengVIn Universal Fidelity Ports, Stability Fixes & Default-ON Perf
+
+**Upgrading from v0.7.2?** Keep your existing shader cache; existing CPU VSH5 translations and cached PSO blobs are preserved.
+
+### Fidelity & Visual Fixes (NVIDIA, AMD & Intel)
+- **RT Local Shadows:** Ported denoiser `÷ 9` fix (`rt_shadow_denoise.rs`), hook/composite plumbing (`rt_local_shadows.rs`), and universal D3D12 FXC `cs_5_1` unpack & secondary (hair/non-BVH) composite pass (`rt_shadow_unpack.rs`) using Enhanced Barriers exclusively, `MAX_SLOTS = 1 << 20`, token-tracked `WorkRing`, aliasing checks, zero-alloc stack barrier buffers, and single-lock `layouts0_of_now`. Fixed `BIND` site verification to accept `larp-loader::tls::redirect`'s `call rel32; nop4` rewrite.
+- **Temporal Resolve Low GI, Underwater Glass, Phone Exposure & HDR Calibration:** Ported `temporal_resolve` (`845c3237`) Low GI history fix, underwater glass quarter-copy fix (`#2158`), phone modifier `0x89fc4a95` exposure reset fix, and HDR calibration listener-registration race fix (`hdr_calibration.rs` + `settings_asked` guard).
+- **Sun Shadow Atlas 4K, Long Shadows, Tree LOD & Presets:** Added `LARP_SUN_SHADOWS` (`4096×16384` atlas + C2 trim on Series X, extended 4th-cascade Long Shadows on both Series S & X), `LARP_TREE_LOD` (1–10× multiplier), `LARP_CONSOLE_PRESET` (`PS5` / `PS5 Pro`), and `LARP_GRAPHICS_OVERRIDES` (parser-validated per-setting overrides over `presets.zmt`).
+
+### Stability, Performance & Cleanup
+- **Vehicle Pool Lock Fix:** Added `vehicle_pool.rs` (P79d) wrapping per-object update `+0xbc0380` under the recursive nodes lock (`+0x76b8e70`).
+- **Default-ON Perf Optimizations:** Enabled `LARP_SUBMIT_AHEAD`, `VODKA_SCOPED_BARRIERS`, `LARP_OPT_RELEASE_HELD`, and `LARP_OPT_VIEW_MIRROR` by default (still kill-switchable with `=0`/`=off`); cached `rr_view`/`rr_hit` booleans on `HostPipeline` to remove per-dispatch string hash scans; unified env-flag parsing helpers in `larp-gpu`.
+- **Launcher & Overlay:** Added `PRESET` dropdown pill on Home, wired `consolePreset` / `sunShadows` / `treeLod` into Diagnostics JSON, VRAM fit estimator (`budget.rs`/`budget.ts`), and profile round-trip tests. Replaced the hardcoded `[v0.7.5]` overlay badge with dynamic `env!("CARGO_PKG_VERSION")` from `apps/larp`.
+- **Audit Cleanups:** Removed redundant `pool_sizes.rs` (`hooks::capacities()` is sole pool owner), centralized `RETAIL_BUILD`, and pre-checked both `hdr_calibration` prologues before detouring. Removed `constant_heap.rs` after confirming its `+256 MiB` reservation patch broke `larp_gpu::heapfeed` (`FedHeap`).
+
 ## 0.7.2 — VODKA v0.7.7+ Engine Ports (VRAM, Wave 2-3 Perf, Shader Policy & Stability)
 
 **Upgrading from v0.7.1?** Keep your existing shader cache; the CPU VSH5 translations and cached PSO blobs are preserved. Per-profile output digests are embedded for NVIDIA, AMD, AMD RDNA2, AMD RDNA4 and AMD Wine.
