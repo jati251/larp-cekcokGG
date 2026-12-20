@@ -172,6 +172,20 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     }
 }
 
+# Reads the version of `larp-launcher` from a Cargo.toml or Cargo.lock file.
+function Get-LauncherVersion([string]$Path) {
+    $text = Get-Content -Raw -LiteralPath $Path
+    if ($Path -like '*.lock') {
+        $m = [regex]::Match($text, '(?ms)\[\[package\]\]\s+name\s*=\s*"larp-launcher"\s+version\s*=\s*"([^"]+)"')
+    } else {
+        $m = [regex]::Match($text, '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"')
+    }
+    if (-not $m.Success) {
+        throw "Could not read larp-launcher version from '$Path'."
+    }
+    $m.Groups[1].Value
+}
+
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 if (-not $TargetDir) { $TargetDir = Join-Path $repo 'target' }
 $TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
