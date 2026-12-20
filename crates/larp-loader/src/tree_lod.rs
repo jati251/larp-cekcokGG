@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::detour::{DetourError, call_site, detour};
 
 /// Retail title build verified for these sites.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 pub const DEFAULT: f32 = 1.0;
 pub const MIN: f32 = DEFAULT;

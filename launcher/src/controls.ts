@@ -291,7 +291,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'consolePreset',
     label: 'Graphics Preset (presets.zmt)',
     description:
-      'Override the title graphics preset (LARP_CONSOLE_PRESET). PS5 Pro enables Ultra BVH, RT sun shadows, RT local shadows (with denoiser 1/9 + unpack/composite fixes), High GI, and raises Pool 2/RT pool sizes.',
+      'Override the title graphics preset (LARP_CONSOLE_PRESET). PS5 Pro enables Ultra BVH, RT sun shadows, RT local shadows (with denoiser 1/9 + unpack/composite fixes), and High GI using the enlarged pools from hooks::capacities.',
     control: 'select',
     choices: [
       ['auto', 'Auto (Follow Console)'],
@@ -305,7 +305,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'sunShadows',
     label: 'Sun Shadow Atlas',
     description:
-      'Universal D3D12 sun shadow enhancements (LARP_SUN_SHADOWS): 4K (4096×16384) atlas, C2 horizontal trim, extended cascade splits, and optional 4th-cascade Long Shadows.',
+      'Universal D3D12 sun shadow enhancements (LARP_SUN_SHADOWS): 4K (4096×16384) atlas, C2 horizontal trim, extended cascade splits, and optional 4th-cascade Long Shadows. Note: 4K atlas (High/Ultra) requires Console = Xbox Series X; Long Shadows works on both.',
     control: 'select',
     choices: [
       ['off', 'Default (2K Atlas)'],
@@ -318,7 +318,7 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'treeLod',
     label: 'Tree LOD Multiplier',
     description:
-      'Extends tree mesh detail distance while keeping billboard handoffs and map requests matched (LARP_TREE_LOD, 2–10×). Leave blank for default (1×).',
+      'Extends tree mesh detail distance while keeping billboard handoffs and map requests matched (LARP_TREE_LOD, 2–10×). 1 or blank uses the default (1×, no hooks).',
     control: 'integer',
     min: 1,
     max: 10,

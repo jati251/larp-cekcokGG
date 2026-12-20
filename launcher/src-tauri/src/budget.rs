@@ -122,6 +122,12 @@ fn measure(hw: &Hardware, config: &Config, values: &Values) -> ConfigFit {
         "base",
     );
     add("resolution", "Resolution", output_cost(output), "base");
+    if opt.console_preset == "ps5_pro" {
+        add("consolePreset", "PS5 Pro preset", 60, "feature");
+    }
+    if x && matches!(opt.sun_shadows.as_str(), "high" | "ultra") {
+        add("sunShadows", "4K sun shadow atlas", 20, "feature");
+    }
     if rr {
         add(
             "ray_reconstruction",

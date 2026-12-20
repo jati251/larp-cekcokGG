@@ -18,10 +18,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::detour::{DetourError, detour};
+use crate::detour::detour;
 
 /// Retail title build verified for these sites.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 const FN_PENDING_APPLY_RVA: usize = 0x224_6720;
 const FN_RENDER_INIT_RVA: usize = 0x1e7_77e0;
@@ -146,13 +146,27 @@ pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) -> bool {
             &ORIG_RENDER_INIT,
         ),
     ];
+    // Pre-verify every site's bounds and expected bytes before placing any detour
+    // so a mismatch never leaves `pending_apply` half-hooked.
+    for (name, rva, displaced, _, _) in hooks {
+        if rva + displaced.len() > size {
+            LISTENERS_READY.store(true, Ordering::Release);
+            ACTIVE.store(false, Ordering::Release);
+            tracing::warn!(name, rva = format_args!("{rva:#x}"), "hdr_calibration: site out of image bounds");
+            return false;
+        }
+        // SAFETY: bounds checked above against the mapped title image.
+        let current = unsafe { std::slice::from_raw_parts((base + rva) as *const u8, displaced.len()) };
+        if current != displaced {
+            LISTENERS_READY.store(true, Ordering::Release);
+            ACTIVE.store(false, Ordering::Release);
+            tracing::warn!(name, rva = format_args!("{rva:#x}"), "hdr_calibration: unexpected prologue bytes");
+            return false;
+        }
+    }
     for (name, rva, displaced, hook, original) in hooks {
-        let placed = if rva + displaced.len() > size {
-            Err(DetourError::OtherCode(base + rva))
-        } else {
-            // SAFETY: checked whole instructions with no RIP-relative fields, before title runs.
-            unsafe { detour(base + rva, displaced, &[], hook, original) }
-        };
+        // SAFETY: checked whole instructions with no RIP-relative fields, before title runs.
+        let placed = unsafe { detour(base + rva, displaced, &[], hook, original) };
         if let Err(err) = placed {
             LISTENERS_READY.store(true, Ordering::Release);
             ACTIVE.store(false, Ordering::Release);

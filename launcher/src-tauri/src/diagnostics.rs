@@ -298,7 +298,9 @@ fn report(
         }
         let launch = serde_json::json!({
             "configFit": fit,
-            "console": opt.console, "resolution": opt.resolution, "rt": opt.rt,
+            "console": opt.console, "consolePreset": opt.console_preset,
+            "sunShadows": opt.sun_shadows, "treeLod": opt.tree_lod,
+            "resolution": opt.resolution, "rt": opt.rt,
             "dlssPreset": opt.dlss_preset, "dlssInt8": opt.dlss_int8,
             "useMfgUnlocker": opt.use_mfg_unlocker, "asyncCompute": opt.async_compute,
             "disableNativeMods": opt.disable_native_mods, "prepareMode": opt.prepare_mode,

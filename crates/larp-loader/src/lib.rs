@@ -30,7 +30,6 @@ mod detour;
 pub mod glass_scene;
 pub mod hdr_calibration;
 pub mod phone_exposure;
-pub mod pool_sizes;
 pub mod ps5_rumble;
 pub mod rt_local_shadows;
 pub mod shadows;
@@ -72,6 +71,9 @@ pub use windows::{
     BindReport, LoadedImage, MissingImport, SlotError, WithTitleDlls, load, load_title_dll,
     load_title_dlls,
 };
+
+/// Retail title build (BLAKE3) verified for the hardcoded RVAs in this crate.
+pub const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
 /// `DLL_PROCESS_ATTACH`, for TLS callbacks.
 pub const DLL_PROCESS_ATTACH: u32 = 1;

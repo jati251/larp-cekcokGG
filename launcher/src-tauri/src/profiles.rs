@@ -475,6 +475,9 @@ mod tests {
         config.launch.gpu_crash_diagnostics = true;
         let (mut config, _) = edit(base, config, Action::Create("Mine".into())).unwrap();
         config.launch.mip_bias = Some(-0.5);
+        config.launch.console_preset = "ps5_pro".into();
+        config.launch.sun_shadows = "ultra".into();
+        config.launch.tree_lod = Some(4);
         let path = base.join("Shared.json");
         export(config.clone(), &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -513,6 +516,9 @@ mod tests {
         let (config, _) = edit(base, config, Action::Select("Mine".into())).unwrap();
         assert!(!config.launch.vsync);
         assert_eq!(config.launch.mip_bias, Some(-0.5));
+        assert_eq!(config.launch.console_preset, "ps5_pro");
+        assert_eq!(config.launch.sun_shadows, "ultra");
+        assert_eq!(config.launch.tree_lod, Some(4));
         assert_eq!(config.launch.mfg_unlocker, local);
         assert!(config.launch.ultimate_edition && config.launch.vice_city_pack);
         assert_eq!(config.launch.game_language, "fr-FR");

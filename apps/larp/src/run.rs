@@ -341,13 +341,19 @@ pub fn run(
     // SAFETY: as above.
     unsafe { larp_loader::phone_exposure::install(&hash, image.base(), image_size) };
     // Optional console preset override (e.g. LARP_CONSOLE_PRESET=ps5_pro).
-    // When PS5 Pro is selected, enlarge Pool 2 and transient RT pool pages first.
+    // Pool sizing is owned solely by `crate::hooks::capacities()` above.
     if let Some(preset) = larp_loader::console_preset::requested_from_env() {
         if preset.needs_larger_pools() {
-            // SAFETY: image mapped for `image_size`, no title threads running yet.
-            unsafe { larp_loader::pool_sizes::install_ps5_pro(&hash, image.base(), image_size) };
+            if larp_game::hooks::hooks(&hash).and_then(|h| h.capacities.as_ref()).is_none() {
+                tracing::warn!(
+                    ?preset,
+                    "console_preset: enlarged pools unavailable for this build; PS5 Pro may run out of RT/pool memory"
+                );
+            } else {
+                tracing::info!(?preset, "console_preset: using enlarged pools from hooks::capacities");
+            }
         }
-        // SAFETY: as above.
+        // SAFETY: image mapped for `image_size`, no title threads running yet.
         if let Err(e) = unsafe {
             larp_loader::console_preset::install(&hash, image.base(), image_size, preset)
         } {

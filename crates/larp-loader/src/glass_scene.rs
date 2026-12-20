@@ -13,7 +13,7 @@
 use crate::detour::{DetourError, patch};
 
 /// Retail title build verified for this site.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 /// `mov eax, esi; or eax, 0x20; cmp eax, 0x2B` before `je 0x20533E`.
 const DEFAULT_TEST_RVA: usize = 0x20_5046;

@@ -204,13 +204,36 @@ fn apply_temporal_resolve_low_gi(code: &mut [u8]) -> bool {
     true
 }
 
+/// Returns true when any hash-keyed code patch (table rule, temporal resolve
+/// Low GI fix, or RT local shadow denoiser `1/9` fix) applies to `code`.
+pub(super) fn has_code_patch(code: &[u8]) -> bool {
+    code_rules(code).next().is_some()
+        || is_temporal_resolve_low_gi(code)
+        || rt_shadow_denoise::match_fix(code).is_some()
+}
+
 /// Apply the active rules to the program's GFX10 code as stored.
 pub(crate) fn replace_code(code: &mut [u8]) {
     let rules: Vec<&Code> = code_rules(code).collect();
     apply_code_rules(code, rules);
-    apply_temporal_resolve_low_gi(code);
+    if apply_temporal_resolve_low_gi(code) {
+        static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if LOGGED.set(()).is_ok() {
+            eprintln!("larp-shader: applied temporal_resolve Low GI fix (845c3237)");
+        }
+    }
     if let Some(fix) = rt_shadow_denoise::apply(code) {
-        let _ = fix;
+        static LOGGED_DENOISE: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+        if let Ok(mut seen) = LOGGED_DENOISE.lock() {
+            let bit = if fix.program == 0x75e7_806f { 1 } else { 2 };
+            if *seen & bit == 0 {
+                *seen |= bit;
+                eprintln!(
+                    "larp-shader: applied RT local shadow denoiser 1/9 fix ({:#010x}, {})",
+                    fix.program, fix.name
+                );
+            }
+        }
     }
 }
 

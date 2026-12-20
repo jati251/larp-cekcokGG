@@ -83,6 +83,12 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
   }
   add('console', x ? 'Series X' : 'Series S', x ? 570 : 540, 'base')
   add('resolution', 'Resolution', outputCost(output), 'base')
+  if (launch.consolePreset === 'ps5_pro') {
+    add('consolePreset', 'PS5 Pro preset', 60, 'feature')
+  }
+  if (x && (launch.sunShadows === 'high' || launch.sunShadows === 'ultra')) {
+    add('sunShadows', '4K sun shadow atlas', 20, 'feature')
+  }
   if (rr) add('ray_reconstruction', 'Ray Reconstruction', 90, 'experimental')
   if (nvidia && up !== 'off' && values.neural_rendering === 'on') {
     add('neural_rendering', 'Neural Rendering (DLSS 5)', 80, 'experimental')

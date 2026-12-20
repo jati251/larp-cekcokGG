@@ -2350,9 +2350,13 @@ extern "system" fn settings_updated(manager: usize) -> u64 {
 /// (`larp_hle::settings::asking`), then the condition answers with what
 /// the set left pending. One argument in rcx; `al` returned.
 extern "system" fn settings_asked(manager: usize) -> u64 {
-    // SAFETY: the title's settings manager, at the entry of its update's
-    // condition.
-    unsafe { larp_hle::settings::asking(manager) };
+    // Wait until renderer init stage 2 has registered listeners before letting
+    // `asking` / `hdr_step` touch the held pending settings block.
+    if !larp_loader::hdr_calibration::holding() {
+        // SAFETY: the title's settings manager, at the entry of its update's
+        // condition.
+        unsafe { larp_hle::settings::asking(manager) };
+    }
     // SAFETY: the function as it was, with its argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(SETTINGS_ASK.load(Ordering::Acquire)) };
     original(manager)

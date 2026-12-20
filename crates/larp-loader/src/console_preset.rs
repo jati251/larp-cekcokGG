@@ -7,13 +7,12 @@
 //! presets; PS5 Pro enables Ultra BVH, RT sun shadows, RT local shadows,
 //! RT distant light shadows, High GI, and High alpha shadow quality.
 //!
-//! Pool 2 and transient/RT pool pages must be enlarged for PS5 Pro before the
-//! title starts (`crate::pool_sizes`).
+//! Pool 2 and alias/WC heap pools are enlarged by `apps/larp/src/hooks.rs::capacities()`.
 
 use crate::detour::{DetourError, patch};
 
 /// Retail title build verified for this site.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 /// `cmp eax, 2; mov eax, 0xbeefbabe; mov edx, 0xdeadbeef; mov rcx, rdi;
 /// mov r8, rsi; cmove edx, eax; mov [rsi+0x6f0], edx`.

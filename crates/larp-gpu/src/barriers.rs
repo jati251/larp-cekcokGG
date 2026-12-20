@@ -120,7 +120,7 @@ pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
 pub(crate) const ACCESS_COPY_SOURCE: u32 = 0x800;
 const ACCESS_RESOLVE_DEST: u32 = 0x1000;
 const ACCESS_RESOLVE_SOURCE: u32 = 0x2000;
-const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+pub(crate) const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
 pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
@@ -213,12 +213,12 @@ const _: () = assert!(size_of::<Texture>() == size_of::<TextureRecord>());
 /// D3D12 Enhanced Barriers requires for buffer barriers).
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Buffer {
-    sync: [u32; 2],
-    access: [u32; 2],
-    resource: *mut core::ffi::c_void,
-    offset: u64,
-    size: u64,
+pub(crate) struct Buffer {
+    pub(crate) sync: [u32; 2],
+    pub(crate) access: [u32; 2],
+    pub(crate) resource: *mut core::ffi::c_void,
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
 }
 
 /// A texture barrier on a host texture (`D3D12_TEXTURE_BARRIER`'s layout):
@@ -467,6 +467,7 @@ fn around_resource(resource: *mut core::ffi::c_void, sub: [u32; 6], layout: u32,
     let (to, used) = match access {
         ACCESS_COPY_DEST => (LAYOUT_COPY_DEST, SYNC_COPY),
         ACCESS_SHADER_RESOURCE => (LAYOUT_SHADER_RESOURCE, SYNC_ALL_SHADING),
+        ACCESS_UNORDERED_ACCESS => (LAYOUT_UNORDERED_ACCESS, SYNC_ALL_SHADING),
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let (sync, held) = resting_scope(layout, scoped_barriers());
@@ -477,6 +478,38 @@ fn around_resource(resource: *mut core::ffi::c_void, sub: [u32; 6], layout: u32,
         Texture { sync: [before, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
     ]
+}
+
+/// Transitions all subresources of `texture` from its current `layout` into
+/// `UNORDERED_ACCESS` (or emits a same-layout UAV execution/memory barrier
+/// when `layout` already allows UAV access) and back.
+pub(crate) fn uav_around(texture: &ID3D12Resource, layout: u32) -> [Texture; 2] {
+    if holds(layout, ACCESS_UNORDERED_ACCESS) {
+        let resource = texture.as_raw();
+        return [
+            Texture {
+                sync: [SYNC_ALL, SYNC_COMPUTE_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+                layout: [layout, layout],
+                resource,
+                sub: WHOLE,
+                flags: 0,
+            },
+            Texture {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_ALL],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+                layout: [layout, layout],
+                resource,
+                sub: WHOLE,
+                flags: 0,
+            },
+        ];
+    }
+    around(texture, WHOLE, layout, ACCESS_UNORDERED_ACCESS)
+}
+
+pub(crate) fn buffer_barrier(resource: &ID3D12Resource, sync: [u32; 2], access: [u32; 2]) -> Buffer {
+    Buffer { sync, access, resource: resource.as_raw(), offset: 0, size: u64::MAX }
 }
 
 /// Transitions all subresources of a `LAYOUT_SHADER_RESOURCE` texture into
@@ -1410,7 +1443,10 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
     record_buffers(list, &[barrier]);
 }
 
-fn record_buffers(list: &HostList, barriers: &[Buffer]) {
+pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
+    if barriers.is_empty() {
+        return;
+    }
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
         NumBarriers: barriers.len() as u32,

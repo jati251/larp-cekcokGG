@@ -480,7 +480,7 @@ fn heat_haze_patch(native: &NativeProgram) -> Option<(usize, u32)> {
 /// ([`super::by_hash`]): such a program is left as it is, as the rule is
 /// keyed by the code as stored, which a strip would change.
 fn ruled(native: &NativeProgram) -> bool {
-    super::by_hash::code_rules(&native.code).next().is_some()
+    super::by_hash::has_code_patch(&native.code)
 }
 
 /// Every word `strips` changes in `native`: byte offset and replacement.

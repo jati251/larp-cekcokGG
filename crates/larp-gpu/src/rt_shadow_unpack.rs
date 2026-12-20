@@ -19,11 +19,14 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UINT;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT;
-use windows::core::s;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R32_UINT};
+use windows::core::{Interface, s};
 
-use crate::barriers::{ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, bracket, record_textures};
+use crate::barriers::{
+    ACCESS_COPY_DEST, ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, Buffer,
+    SYNC_COMPUTE_SHADING, SYNC_COPY, SYNC_NONE, Texture, WHOLE, around, buffer_barrier, holds,
+    record_buffers, record_textures, uav_around,
+};
 use crate::host::HostList;
 use crate::hostmem::Pool;
 use crate::object::This;
@@ -31,7 +34,11 @@ use crate::object::This;
 const GROUP_UNPACK: u32 = 16;
 const GROUP_SCAN: u32 = 16;
 const RESOLVE_MAX_GROUPS: u32 = 1024;
-const MAX_SLOTS: u32 = 131_072;
+/// Matches PengVIn's `WORK_ITEMS = 1 << 20` (8 MiB per work slot); PS5 Pro uses ~294,912 slots.
+const MAX_SLOTS: u32 = 1 << 20;
+const HEAP_SLOTS_PER_PASS: u32 = 9;
+const RING_SLOTS: usize = 8;
+const MAX_WORK_SLOTS: usize = 4;
 
 const UNPACK_HLSL: &str = r#"
 cbuffer Params : register(b0) {
@@ -165,13 +172,117 @@ struct Pipelines {
     unpack: Pass,
     scan: Pass,
     resolve: Pass,
-    work_buf: ID3D12Resource,
-    counter_buf: ID3D12Resource,
     zero_buf: ID3D12Resource,
 }
 
 unsafe impl Send for Pipelines {}
 unsafe impl Sync for Pipelines {}
+
+struct WorkSlot {
+    work_buf: ID3D12Resource,
+    counter_buf: ID3D12Resource,
+    token: Arc<()>,
+    primed: bool,
+}
+
+unsafe impl Send for WorkSlot {}
+
+struct WorkRing {
+    slots: Vec<WorkSlot>,
+    next: usize,
+}
+
+static WORK_RING: Mutex<WorkRing> = Mutex::new(WorkRing { slots: Vec::new(), next: 0 });
+
+fn alloc_work_pair(device: &ID3D12Device) -> Result<(ID3D12Resource, ID3D12Resource), String> {
+    let host = crate::host::host().ok_or("host device unavailable")?;
+    let work_bytes = u64::from(MAX_SLOTS) * 8;
+    let work_buf = crate::heaps::buffer(
+        device,
+        crate::heaps::Kind::Card,
+        Pool::RayTracing,
+        work_bytes,
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )
+    .or_else(|| host.uav_buffer(Pool::RayTracing, work_bytes))
+    .ok_or("failed allocating RT shadow composite work buffer")?;
+    let counter_buf = crate::heaps::buffer(
+        device,
+        crate::heaps::Kind::Card,
+        Pool::RayTracing,
+        16,
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )
+    .or_else(|| host.uav_buffer(Pool::RayTracing, 16))
+    .ok_or("failed allocating RT shadow composite counter buffer")?;
+    Ok((work_buf, counter_buf))
+}
+
+struct AcquiredWork {
+    work_buf: ID3D12Resource,
+    counter_buf: ID3D12Resource,
+    token: Option<Arc<()>>,
+    ring_slot: Option<usize>,
+    primed: bool,
+}
+
+fn acquire_work_slot(device: &ID3D12Device) -> Result<AcquiredWork, String> {
+    let mut ring = WORK_RING.lock().unwrap_or_else(|e| e.into_inner());
+    let len = ring.slots.len();
+    if let Some(slot) = (0..len)
+        .map(|i| (ring.next + i) % len)
+        .find(|&s| Arc::strong_count(&ring.slots[s].token) == 1)
+    {
+        ring.next = (slot + 1) % len;
+        let entry = &ring.slots[slot];
+        return Ok(AcquiredWork {
+            work_buf: entry.work_buf.clone(),
+            counter_buf: entry.counter_buf.clone(),
+            token: Some(entry.token.clone()),
+            ring_slot: Some(slot),
+            primed: entry.primed,
+        });
+    }
+    if len < MAX_WORK_SLOTS {
+        let (work_buf, counter_buf) = alloc_work_pair(device)?;
+        let token = Arc::new(());
+        ring.slots.push(WorkSlot {
+            work_buf: work_buf.clone(),
+            counter_buf: counter_buf.clone(),
+            token: token.clone(),
+            primed: false,
+        });
+        let slot = len;
+        ring.next = (slot + 1) % ring.slots.len();
+        return Ok(AcquiredWork {
+            work_buf,
+            counter_buf,
+            token: Some(token),
+            ring_slot: Some(slot),
+            primed: false,
+        });
+    }
+    drop(ring);
+    let (work_buf, counter_buf) = alloc_work_pair(device)?;
+    Ok(AcquiredWork {
+        work_buf,
+        counter_buf,
+        token: None,
+        ring_slot: None,
+        primed: false,
+    })
+}
+
+fn mark_work_primed(work: &AcquiredWork) {
+    if let Some(slot) = work.ring_slot {
+        let mut ring = WORK_RING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = ring.slots.get_mut(slot) {
+            entry.primed = true;
+        }
+    }
+}
 
 fn make_compute(
     device: &ID3D12Device,
@@ -239,27 +350,6 @@ fn pipelines(device: &ID3D12Device) -> Result<&'static Pipelines, String> {
         let scan = make_compute(device, SCAN_HLSL, 5, 1, 3)?;
         let resolve = make_compute(device, RESOLVE_HLSL, 7, 4, 1)?;
         let host = crate::host::host().ok_or("host device unavailable")?;
-        let work_bytes = u64::from(MAX_SLOTS) * 8;
-        let work_buf = crate::heaps::buffer(
-            device,
-            crate::heaps::Kind::Card,
-            Pool::RayTracing,
-            work_bytes,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )
-        .or_else(|| host.uav_buffer(Pool::RayTracing, work_bytes))
-        .ok_or("failed allocating RT shadow composite work buffer")?;
-        let counter_buf = crate::heaps::buffer(
-            device,
-            crate::heaps::Kind::Card,
-            Pool::RayTracing,
-            16,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )
-        .or_else(|| host.uav_buffer(Pool::RayTracing, 16))
-        .ok_or("failed allocating RT shadow composite counter buffer")?;
         let (zero_buf, zero_ptr) = host
             .upload_buffer(Pool::RayTracing, 16)
             .ok_or("failed allocating RT shadow composite zero buffer")?;
@@ -268,21 +358,11 @@ fn pipelines(device: &ID3D12Device) -> Result<&'static Pipelines, String> {
             unsafe { std::ptr::write_bytes(zero_ptr, 0, 16) };
         }
         tracing::info!("rt_shadow_unpack: D3D12 unpack & secondary composite pipelines ready");
-        Ok(Pipelines {
-            unpack,
-            scan,
-            resolve,
-            work_buf,
-            counter_buf,
-            zero_buf,
-        })
+        Ok(Pipelines { unpack, scan, resolve, zero_buf })
     })
     .as_ref()
     .map_err(Clone::clone)
 }
-
-const HEAP_SLOTS_PER_PASS: u32 = 8;
-const RING_SLOTS: usize = 8;
 
 struct Ring {
     heap: ID3D12DescriptorHeap,
@@ -295,7 +375,14 @@ unsafe impl Send for Ring {}
 
 static RING: Mutex<Option<Ring>> = Mutex::new(None);
 
-fn take_heap_slot(list: &HostList, device: &ID3D12Device) -> Result<(ID3D12DescriptorHeap, u32, usize), String> {
+struct AcquiredHeap {
+    heap: ID3D12DescriptorHeap,
+    base_slot: u32,
+    stride: usize,
+    token: Option<Arc<()>>,
+}
+
+fn acquire_heap_slot(device: &ID3D12Device) -> Result<AcquiredHeap, String> {
     let mut guard = RING.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         let heap = unsafe {
@@ -333,14 +420,15 @@ fn take_heap_slot(list: &HostList, device: &ID3D12Device) -> Result<(ID3D12Descr
                 })
                 .map_err(|e| format!("CreateDescriptorHeap (fallback): {e}"))?
         };
-        let stride = ring.stride;
-        list.keep(&heap);
-        return Ok((heap, 0, stride));
+        return Ok(AcquiredHeap { heap, base_slot: 0, stride: ring.stride, token: None });
     };
     ring.next = (slot + 1) % len;
-    list.hold(Box::new(ring.tokens[slot].clone()));
-    list.keep(&ring.heap);
-    Ok((ring.heap.clone(), slot as u32 * HEAP_SLOTS_PER_PASS, ring.stride))
+    Ok(AcquiredHeap {
+        heap: ring.heap.clone(),
+        base_slot: slot as u32 * HEAP_SLOTS_PER_PASS,
+        stride: ring.stride,
+        token: Some(ring.tokens[slot].clone()),
+    })
 }
 
 fn srv_tex2d(device: &ID3D12Device, cpu: D3D12_CPU_DESCRIPTOR_HANDLE, res: &ID3D12Resource, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) {
@@ -403,17 +491,42 @@ fn raw_uav_buf(device: &ID3D12Device, cpu: D3D12_CPU_DESCRIPTOR_HANDLE, res: &ID
     unsafe { device.CreateUnorderedAccessView(res, None, Some(&desc), cpu) };
 }
 
-fn uav_barrier(list: &ID3D12GraphicsCommandList, res: &ID3D12Resource) {
-    let b = D3D12_RESOURCE_BARRIER {
-        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                pResource: unsafe { std::mem::transmute_copy(res) },
-            }),
-        },
-    };
-    unsafe { list.ResourceBarrier(&[b]) };
+fn has_duplicate_raw(ptrs: &[*mut core::ffi::c_void]) -> bool {
+    for i in 0..ptrs.len() {
+        for j in (i + 1)..ptrs.len() {
+            if ptrs[i] == ptrs[j] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn mid_list_srv(list: &HostList, tex: &Arc<crate::resource::HostTexture>) -> Option<Option<[Texture; 2]>> {
+    let layout = list.layout_of_now(tex, 0)?;
+    if holds(layout, ACCESS_SHADER_RESOURCE) {
+        return Some(None);
+    }
+    let sub = if tex.shape() == [1, 1, 1] { WHOLE } else { [0, 0, 0, 0, 0, 0] };
+    Some(Some(around(&tex.texture, sub, layout, ACCESS_SHADER_RESOURCE)))
+}
+
+fn mid_list_uav(list: &HostList, tex: &Arc<crate::resource::HostTexture>) -> Option<[Texture; 2]> {
+    let layout = list.layout_of_now(tex, 0)?;
+    if tex.shape() == [1, 1, 1] {
+        return Some(uav_around(&tex.texture, layout));
+    }
+    if holds(layout, ACCESS_UNORDERED_ACCESS) {
+        return None;
+    }
+    Some(around(&tex.texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_UNORDERED_ACCESS))
+}
+
+fn push_pair(pair: Option<[Texture; 2]>, enter: &mut Vec<Texture>, exit: &mut Vec<Texture>) {
+    if let Some([to, back]) = pair {
+        enter.push(to);
+        exit.push(back);
+    }
 }
 
 /// Records either the RT local shadow composite (`secondary = Some([primary_map, secondary_map, secondary_atlas])`)
@@ -434,6 +547,9 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
     let Some(target) = crate::resource::host_copy(target_ptr as This) else {
         return Outcome::Nothing;
     };
+    if has_duplicate_raw(&[packed.texture.as_raw(), target.texture.as_raw()]) {
+        return Outcome::Nothing;
+    }
     let (packed_desc, target_desc) = unsafe { (packed.texture.GetDesc(), target.texture.GetDesc()) };
     if packed_desc.Format != DXGI_FORMAT_R8_UINT
         || target_desc.Format != DXGI_FORMAT_R8_UINT
@@ -446,6 +562,19 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
         let pm = crate::resource::host_copy(pm as This)?;
         let sm = crate::resource::host_copy(sm as This)?;
         let sa = crate::resource::host_copy(sa as This)?;
+        if has_duplicate_raw(&[
+            packed.texture.as_raw(),
+            target.texture.as_raw(),
+            pm.texture.as_raw(),
+            sm.texture.as_raw(),
+            sa.texture.as_raw(),
+        ]) {
+            static WARNED: OnceLock<()> = OnceLock::new();
+            if WARNED.set(()).is_ok() {
+                tracing::warn!("rt_shadow_unpack: skipping composite due to aliased resource handles");
+            }
+            return None;
+        }
         let (pmd, smd, sad) = unsafe { (pm.texture.GetDesc(), sm.texture.GetDesc(), sa.texture.GetDesc()) };
         if pmd.Format != DXGI_FORMAT_R32_UINT
             || smd.Format != DXGI_FORMAT_R32_UINT
@@ -458,32 +587,76 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
     });
 
     crate::list::with_recording(list_ptr as This, |l, state| {
-        let Ok((heap, base_slot, stride)) = take_heap_slot(l, &host.device) else {
+        // Resolve mid-list layouts from the open list before allocating or holding resources.
+        let Some(p_pair) = mid_list_srv(l, &packed) else {
             return Outcome::Nothing;
         };
-        let cpu0 = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
-        let gpu0 = unsafe { heap.GetGPUDescriptorHandleForHeapStart() };
-        let cpu_at = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
-            ptr: cpu0.ptr + (base_slot + i) as usize * stride,
+        let Some(t_pair) = mid_list_uav(l, &target) else {
+            return Outcome::Nothing;
         };
-        let gpu_at = |i: u32| D3D12_GPU_DESCRIPTOR_HANDLE {
-            ptr: gpu0.ptr + (base_slot + i) as u64 * stride as u64,
+        let sec_barriers = if let Some((ref pm, _, ref sm, _, ref sa, _)) = sec {
+            let (Some(pm_pair), Some(sm_pair), Some(sa_pair)) =
+                (mid_list_srv(l, pm), mid_list_uav(l, sm), mid_list_srv(l, sa))
+            else {
+                return Outcome::Nothing;
+            };
+            Some((pm_pair, sm_pair, sa_pair))
+        } else {
+            None
         };
 
+        // Acquire all GPU resources before recording any `keep`/`hold` on `HostList`.
+        let Ok(heap_acq) = acquire_heap_slot(&host.device) else {
+            return Outcome::Nothing;
+        };
+        let work_acq = if sec.is_some() {
+            match acquire_work_slot(&host.device) {
+                Ok(w) => Some(w),
+                Err(_) => return Outcome::Nothing,
+            }
+        } else {
+            None
+        };
+
+        let cpu0 = unsafe { heap_acq.heap.GetCPUDescriptorHandleForHeapStart() };
+        let gpu0 = unsafe { heap_acq.heap.GetGPUDescriptorHandleForHeapStart() };
+        let cpu_at = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: cpu0.ptr + (heap_acq.base_slot + i) as usize * heap_acq.stride,
+        };
+        let gpu_at = |i: u32| D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: gpu0.ptr + (heap_acq.base_slot + i) as u64 * heap_acq.stride as u64,
+        };
+
+        if let Some(tok) = heap_acq.token {
+            l.hold(Box::new(tok));
+        }
+        l.keep(&heap_acq.heap);
         l.keep(&packed.texture);
         l.keep(&target.texture);
         l.note_gpu_work();
 
-        let (p_there, p_back) = bracket(&packed, ACCESS_SHADER_RESOURCE);
-        let (t_there, t_back) = bracket(&target, ACCESS_UNORDERED_ACCESS);
+        let mut enter = Vec::with_capacity(5);
+        let mut exit = Vec::with_capacity(5);
+        push_pair(p_pair, &mut enter, &mut exit);
+        push_pair(Some(t_pair), &mut enter, &mut exit);
 
-        if let Some((pm, pmd, sm, smd, sa, sad)) = sec {
+        if let (Some((pm, pmd, sm, smd, sa, sad)), Some((pm_pair, sm_pair, sa_pair)), Some(work)) =
+            (sec, sec_barriers, work_acq)
+        {
+            mark_work_primed(&work);
+            if let Some(tok) = work.token {
+                l.hold(Box::new(tok));
+            }
             l.keep(&pm.texture);
             l.keep(&sm.texture);
             l.keep(&sa.texture);
-            l.keep(&pipes.work_buf);
-            l.keep(&pipes.counter_buf);
+            l.keep(&work.work_buf);
+            l.keep(&work.counter_buf);
             l.keep(&pipes.zero_buf);
+
+            push_pair(pm_pair, &mut enter, &mut exit);
+            push_pair(Some(sm_pair), &mut enter, &mut exit);
+            push_pair(sa_pair, &mut enter, &mut exit);
 
             let tile_w = (pmd.Width as u32).min(smd.Width as u32);
             let tile_h = pmd.Height.min(smd.Height);
@@ -495,40 +668,47 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
             let dst_slots = dst_pitch.saturating_mul(target_desc.Height / 8);
             let max_slots = MAX_SLOTS.min(dst_slots).max(1);
 
-            // Scan descriptors: slot 0 = t0 (prim_map), 1 = u0 (sec_map), 2 = u1 (counters), 3 = u2 (work)
+            // Single 9-slot heap entry: scan = 0..4 (t0, u0, u1, u2), resolve = 4..9 (t0, t1, t2, t3, u0).
             srv_tex2d(&host.device, cpu_at(0), &pm.texture, DXGI_FORMAT_R32_UINT);
             uav_tex2d(&host.device, cpu_at(1), &sm.texture, DXGI_FORMAT_R32_UINT);
-            raw_uav_buf(&host.device, cpu_at(2), &pipes.counter_buf, 4);
-            raw_uav_buf(&host.device, cpu_at(3), &pipes.work_buf, MAX_SLOTS * 2);
+            raw_uav_buf(&host.device, cpu_at(2), &work.counter_buf, 4);
+            raw_uav_buf(&host.device, cpu_at(3), &work.work_buf, MAX_SLOTS * 2);
 
-            // Resolve descriptors: slot 4 = t0 (prim_atlas), 5 = t1 (sec_atlas), 6 = t2 (counters), 7 = t3 (work) -> reuse target UAV?
-            // Note: resolve needs 4 SRVs + 1 UAV (5 descriptors). Put resolve descriptors in a dedicated slot when compositing.
-            let Ok((r_heap, r_base, r_stride)) = take_heap_slot(l, &host.device) else {
-                return Outcome::Nothing;
-            };
-            let r_cpu0 = unsafe { r_heap.GetCPUDescriptorHandleForHeapStart() };
-            let r_gpu0 = unsafe { r_heap.GetGPUDescriptorHandleForHeapStart() };
-            let r_cpu = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
-                ptr: r_cpu0.ptr + (r_base + i) as usize * r_stride,
-            };
-            let r_gpu = |i: u32| D3D12_GPU_DESCRIPTOR_HANDLE {
-                ptr: r_gpu0.ptr + (r_base + i) as u64 * r_stride as u64,
-            };
-            srv_tex2d(&host.device, r_cpu(0), &packed.texture, DXGI_FORMAT_R8_UINT);
-            srv_tex2d(&host.device, r_cpu(1), &sa.texture, DXGI_FORMAT_R8_UINT);
-            raw_srv_buf(&host.device, r_cpu(2), &pipes.counter_buf, 4);
-            raw_srv_buf(&host.device, r_cpu(3), &pipes.work_buf, MAX_SLOTS * 2);
-            uav_tex2d(&host.device, r_cpu(4), &target.texture, DXGI_FORMAT_R8_UINT);
+            srv_tex2d(&host.device, cpu_at(4), &packed.texture, DXGI_FORMAT_R8_UINT);
+            srv_tex2d(&host.device, cpu_at(5), &sa.texture, DXGI_FORMAT_R8_UINT);
+            raw_srv_buf(&host.device, cpu_at(6), &work.counter_buf, 4);
+            raw_srv_buf(&host.device, cpu_at(7), &work.work_buf, MAX_SLOTS * 2);
+            uav_tex2d(&host.device, cpu_at(8), &target.texture, DXGI_FORMAT_R8_UINT);
 
-            let (pm_there, pm_back) = bracket(&pm, ACCESS_SHADER_RESOURCE);
-            let (sm_there, sm_back) = bracket(&sm, ACCESS_UNORDERED_ACCESS);
-            let (sa_there, sa_back) = bracket(&sa, ACCESS_SHADER_RESOURCE);
+            let (prev_sync, prev_access) = if work.primed {
+                (SYNC_COMPUTE_SHADING, ACCESS_SHADER_RESOURCE)
+            } else {
+                (SYNC_NONE, ACCESS_NO_ACCESS)
+            };
+            let pre_copy: [Buffer; 2] = [
+                buffer_barrier(&work.counter_buf, [prev_sync, SYNC_COPY], [prev_access, ACCESS_COPY_DEST]),
+                buffer_barrier(&work.work_buf, [prev_sync, SYNC_COMPUTE_SHADING], [prev_access, ACCESS_UNORDERED_ACCESS]),
+            ];
+            let copy_to_scan = [buffer_barrier(
+                &work.counter_buf,
+                [SYNC_COPY, SYNC_COMPUTE_SHADING],
+                [ACCESS_COPY_DEST, ACCESS_UNORDERED_ACCESS],
+            )];
+            let scan_to_resolve = [
+                buffer_barrier(
+                    &work.counter_buf,
+                    [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+                    [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+                ),
+                buffer_barrier(
+                    &work.work_buf,
+                    [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+                    [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+                ),
+            ];
 
-            record_textures(&l.list, &p_there);
-            record_textures(&l.list, &t_there);
-            record_textures(&l.list, &pm_there);
-            record_textures(&l.list, &sm_there);
-            record_textures(&l.list, &sa_there);
+            record_textures(&l.list, &enter);
+            record_buffers(l, &pre_copy);
 
             let scan_consts = [tile_w, tile_h, max_slots, prim_slots, sec_slots];
             let groups = RESOLVE_MAX_GROUPS.min(max_slots).max(1);
@@ -544,37 +724,32 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
 
             unsafe {
                 // Zero composite counter.
-                l.list.CopyBufferRegion(&pipes.counter_buf, 0, &pipes.zero_buf, 0, 16);
-                uav_barrier(&l.list, &pipes.counter_buf);
+                l.list.CopyBufferRegion(&work.counter_buf, 0, &pipes.zero_buf, 0, 16);
+            }
+            record_buffers(l, &copy_to_scan);
 
-                // Pass 1: tile scan.
-                l.list.SetDescriptorHeaps(&[Some(heap)]);
+            unsafe {
+                // Pass 1: tile scan (single SetDescriptorHeaps for both passes).
+                l.list.SetDescriptorHeaps(&[Some(heap_acq.heap)]);
                 l.list.SetComputeRootSignature(&pipes.scan.root);
                 l.list.SetPipelineState(&pipes.scan.pso);
                 l.list.SetComputeRoot32BitConstants(0, 5, scan_consts.as_ptr().cast(), 0);
                 l.list.SetComputeRootDescriptorTable(1, gpu_at(0));
                 l.list.Dispatch(tile_w.div_ceil(GROUP_SCAN), tile_h.div_ceil(GROUP_SCAN), 1);
+            }
+            record_buffers(l, &scan_to_resolve);
 
-                uav_barrier(&l.list, &pipes.counter_buf);
-                uav_barrier(&l.list, &pipes.work_buf);
-                uav_barrier(&l.list, &sm.texture);
-
-                // Pass 2: grid-stride resolve.
-                l.list.SetDescriptorHeaps(&[Some(r_heap)]);
+            unsafe {
+                // Pass 2: grid-stride resolve (reuses bound descriptor heap).
                 l.list.SetComputeRootSignature(&pipes.resolve.root);
                 l.list.SetPipelineState(&pipes.resolve.pso);
                 l.list.SetComputeRoot32BitConstants(0, 7, resolve_consts.as_ptr().cast(), 0);
-                l.list.SetComputeRootDescriptorTable(1, r_gpu(0));
+                l.list.SetComputeRootDescriptorTable(1, gpu_at(4));
                 l.list.Dispatch(groups, 1, 1);
-
-                uav_barrier(&l.list, &target.texture);
             }
 
-            record_textures(&l.list, &sa_back);
-            record_textures(&l.list, &sm_back);
-            record_textures(&l.list, &pm_back);
-            record_textures(&l.list, &t_back);
-            record_textures(&l.list, &p_back);
+            exit.reverse();
+            record_textures(&l.list, &exit);
 
             state.host_heaps_lost();
             Outcome::Composited
@@ -584,20 +759,18 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
             srv_tex2d(&host.device, cpu_at(0), &packed.texture, DXGI_FORMAT_R8_UINT);
             uav_tex2d(&host.device, cpu_at(1), &target.texture, DXGI_FORMAT_R8_UINT);
 
-            record_textures(&l.list, &p_there);
-            record_textures(&l.list, &t_there);
+            record_textures(&l.list, &enter);
             let consts = [width, height];
             unsafe {
-                l.list.SetDescriptorHeaps(&[Some(heap)]);
+                l.list.SetDescriptorHeaps(&[Some(heap_acq.heap)]);
                 l.list.SetComputeRootSignature(&pipes.unpack.root);
                 l.list.SetPipelineState(&pipes.unpack.pso);
                 l.list.SetComputeRoot32BitConstants(0, 2, consts.as_ptr().cast(), 0);
                 l.list.SetComputeRootDescriptorTable(1, gpu_at(0));
                 l.list.Dispatch(width.div_ceil(GROUP_UNPACK), height.div_ceil(GROUP_UNPACK), 1);
-                uav_barrier(&l.list, &target.texture);
             }
-            record_textures(&l.list, &t_back);
-            record_textures(&l.list, &p_back);
+            exit.reverse();
+            record_textures(&l.list, &exit);
 
             state.host_heaps_lost();
             Outcome::Unpacked
@@ -621,5 +794,15 @@ mod tests {
             let want = (((s as f64) / 63.0).powi(2) * 255.0).round() as u32;
             assert_eq!(unpacked_texel(s), want, "s={s}");
         }
+    }
+
+    #[test]
+    fn duplicate_raw_detects_aliasing() {
+        let a = 1usize as *mut core::ffi::c_void;
+        let b = 2usize as *mut core::ffi::c_void;
+        let c = 3usize as *mut core::ffi::c_void;
+        assert!(!has_duplicate_raw(&[a, b, c]));
+        assert!(has_duplicate_raw(&[a, b, a]));
+        assert!(has_duplicate_raw(&[b, b]));
     }
 }

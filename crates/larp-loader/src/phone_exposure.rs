@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize};
 use crate::detour::detour;
 
 /// Retail title build verified for these sites.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 const SET: usize = 0x3c2_3680;
 const SET_HEAD: [u8; 6] = [0x48, 0x83, 0xec, 0x28, 0x89, 0xca];

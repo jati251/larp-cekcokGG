@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use crate::detour::{call_stub, jump_stub};
 
 /// Retail title build verified for these sites.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 struct Site {
     at: usize,

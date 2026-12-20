@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::detour::{DetourError, call_site};
 
 /// Retail title build verified for these sites.
-pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub use crate::RETAIL_BUILD as BUILD;
 
 const WIDTH: u32 = 4096;
 const _: () = assert!(4 * WIDTH <= 1 << 14);
@@ -117,7 +117,17 @@ unsafe extern "win64" fn hk_size(
     unsafe {
         let original = std::mem::transmute::<usize, SizeFn>(SIZE_FN.load(Ordering::Acquire));
         original(out, preset, alternate, slot, aux);
-        if !AVAILABLE.load(Ordering::Acquire) || preset != 2 || alternate != 0 || slot > 1 {
+        if !AVAILABLE.load(Ordering::Acquire) || alternate != 0 || slot > 1 {
+            return;
+        }
+        if preset != 2 {
+            static WARNED_PRESET: OnceLock<()> = OnceLock::new();
+            if WARNED_PRESET.set(()).is_ok() {
+                tracing::warn!(
+                    preset,
+                    "shadows: 4K sun shadow atlas requires Console = Xbox Series X (preset 2); keeping stock atlas"
+                );
+            }
             return;
         }
         let w = 2048 >> slot;
@@ -263,8 +273,19 @@ unsafe extern "win64" fn fit(planes: *mut [[f32; 4]; 4]) -> u32 {
     // SAFETY: frame +0x180..+0x1bf holds the four far split planes.
     let planes = unsafe { &mut *planes };
     let cfg = CONFIG.get().copied().unwrap_or_default();
-    let applied = if AVAILABLE.load(Ordering::Acquire) && (!cfg.atlas_4k || result == WIDTH) {
-        fit_planes(planes, cfg)
+    let applied = if AVAILABLE.load(Ordering::Acquire) {
+        let atlas_active = cfg.atlas_4k && result == WIDTH;
+        if cfg.atlas_4k && !atlas_active {
+            static WARNED_WIDTH: OnceLock<()> = OnceLock::new();
+            if WARNED_WIDTH.set(()).is_ok() {
+                tracing::warn!(
+                    width = result,
+                    expected = WIDTH,
+                    "shadows: 4K sun shadow atlas inactive (requires Console = Xbox Series X); skipping C1/C2 trim"
+                );
+            }
+        }
+        fit_planes(planes, SunShadowConfig { atlas_4k: atlas_active, long: cfg.long })
     } else {
         Fit::default()
     };
