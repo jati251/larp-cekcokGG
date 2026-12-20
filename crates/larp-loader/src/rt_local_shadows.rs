@@ -302,6 +302,24 @@ fn epilogue_stub(secondary: u64, enabled: u64, pairing: u64, hook: u64) -> Vec<u
     c.finish()
 }
 
+fn site_matches(site: &Site, found: &[u8]) -> bool {
+    if found.len() != site.bytes.len() {
+        return false;
+    }
+    if site.at == BIND.at {
+        // `crate::tls::redirect` rewrites the 9-byte `mov rdx, gs:[0x58]` at
+        // offset 55..64 into `call rel32; nop4` (`E8 xx xx xx xx 90 90 90 90`).
+        const TLS_AT: usize = 55;
+        const TLS_LEN: usize = 9;
+        let tls_ok = found[TLS_AT..TLS_AT + TLS_LEN] == site.bytes[TLS_AT..TLS_AT + TLS_LEN]
+            || (found[TLS_AT] == 0xE8 && found[TLS_AT + 5..TLS_AT + TLS_LEN] == [0x90; 4]);
+        return found[..TLS_AT] == site.bytes[..TLS_AT]
+            && tls_ok
+            && found[TLS_AT + TLS_LEN..] == site.bytes[TLS_AT + TLS_LEN..];
+    }
+    found == site.bytes
+}
+
 /// Verifies all six sites and installs the RT local shadow unpack/composite hooks.
 ///
 /// # Safety
@@ -313,8 +331,9 @@ pub unsafe fn install(blake3_hex: &str, base: usize, size: usize, record: Record
     for site in [&DENOISE_END, &BIND, &BIND_SECONDARY, &ENABLED_WRITE, &PAIRING_READ, &OPEN_LIST] {
         if site.at + site.bytes.len() > size
             // SAFETY: bounds checked above against mapped image size.
-            || unsafe { std::slice::from_raw_parts((base + site.at) as *const u8, site.bytes.len()) }
-                != site.bytes
+            || !site_matches(site, unsafe {
+                std::slice::from_raw_parts((base + site.at) as *const u8, site.bytes.len())
+            })
         {
             tracing::warn!(
                 what = site.what,
@@ -397,5 +416,13 @@ mod tests {
         let bd = bind_stub(1, 2, 3, 4, 5, 6);
         assert!(!ep.is_empty() && ep.ends_with(&EPILOGUE[1..]));
         assert!(!bd.is_empty() && bd.ends_with(&[0xc3]));
+
+        // Both original `mov rdx, gs:[0x58]` and `tls::redirect`'s `call rel32; nop4` match BIND.
+        assert!(site_matches(&BIND, BIND.bytes));
+        let mut redirected = BIND.bytes.to_vec();
+        redirected[55..64].copy_from_slice(&[0xE8, 0x11, 0x22, 0x33, 0x44, 0x90, 0x90, 0x90, 0x90]);
+        assert!(site_matches(&BIND, &redirected));
+        redirected[54] ^= 0xFF;
+        assert!(!site_matches(&BIND, &redirected));
     }
 }

@@ -14675,6 +14675,30 @@ impl HostList {
         crate::barriers::resolve_subresource_layout(shape, initial, relevant, subresource)
     }
 
+    /// Resolves the live host layout of subresource 0 for multiple textures
+    /// under a single `entries` lock.
+    pub(crate) fn layouts0_of_now<const N: usize>(
+        &self,
+        copies: [&std::sync::Arc<crate::resource::HostTexture>; N],
+    ) -> Option<[u32; N]> {
+        let mut out = [0u32; N];
+        for (i, copy) in copies.iter().enumerate() {
+            out[i] = copy.layout_of(0)?;
+        }
+        if !self.has_dirty(DIRTY_ENTRIES) {
+            return Some(out);
+        }
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, copy) in copies.iter().enumerate() {
+            let shape = copy.shape();
+            let relevant = entries.iter().filter_map(|(held, sub, stated)| {
+                std::sync::Arc::ptr_eq(held, copy).then_some((*sub, *stated))
+            });
+            out[i] = crate::barriers::resolve_subresource_layout(shape, out[i], relevant, 0)?;
+        }
+        Some(out)
+    }
+
     /// A texture of the layer's own (`crate::resource::HostTexture::rest`)
     /// is about to be used in this list in a way that needs legacy state
     /// `wanted`: moved there from the state the list has it in, its resting

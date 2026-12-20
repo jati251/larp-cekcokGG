@@ -49,17 +49,11 @@ use std::time::Instant;
 /// Maximum queued calls before the title thread waits for room (counted).
 const MOST_QUEUED: usize = 64;
 
-/// Whether an opt-in switch value enables the feature (`1`, `on`, `true`).
-fn opted_value(v: &str) -> bool {
-    let v = v.trim();
-    v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
-}
-
-/// Whether `LARP_SUBMIT_AHEAD=1` is active (opt-in, default off).
+/// Whether `LARP_SUBMIT_AHEAD` is active (default ON; set `=0` or `=off` to disable).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if !std::env::var("LARP_SUBMIT_AHEAD").is_ok_and(|v| opted_value(&v)) {
+        if !crate::enabled_by_default("LARP_SUBMIT_AHEAD") {
             return false;
         }
         if !crate::host::late() {
@@ -67,7 +61,7 @@ pub(crate) fn on() -> bool {
             return false;
         }
         tracing::info!(
-            "submit ahead (LARP_SUBMIT_AHEAD=1): title queue calls run in order on larp-submit-ahead; \
+            "submit ahead (LARP_SUBMIT_AHEAD): title queue calls run in order on larp-submit-ahead; \
              ExecuteCommandLists returns once host lists are detached"
         );
         true
@@ -312,21 +306,20 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drain, Work, opted_value, push, wait_all};
+    use super::{Drain, Work, push, wait_all};
+    use std::ffi::OsStr;
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn opt_in_parsing_accepts_expected_values() {
-        assert!(opted_value("1"));
-        assert!(opted_value(" 1 "));
-        assert!(opted_value("on"));
-        assert!(opted_value("ON"));
-        assert!(opted_value("true"));
-        assert!(!opted_value("0"));
-        assert!(!opted_value("off"));
-        assert!(!opted_value("false"));
-        assert!(!opted_value(""));
-        assert!(!opted_value("2"));
+    fn default_on_parsing_respects_kill_switches() {
+        assert!(crate::flag_enabled_by_default(None));
+        assert!(crate::flag_enabled_by_default(Some(OsStr::new("1"))));
+        assert!(crate::flag_enabled_by_default(Some(OsStr::new("on"))));
+        assert!(crate::flag_enabled_by_default(Some(OsStr::new(""))));
+        assert!(!crate::flag_enabled_by_default(Some(OsStr::new("0"))));
+        assert!(!crate::flag_enabled_by_default(Some(OsStr::new("off"))));
+        assert!(!crate::flag_enabled_by_default(Some(OsStr::new("false"))));
+        assert!(!crate::flag_enabled_by_default(Some(OsStr::new("no"))));
     }
 
     /// Calls run in strict FIFO order even past a full line, and `wait_all` waits for completion.

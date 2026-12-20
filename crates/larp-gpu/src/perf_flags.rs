@@ -17,10 +17,7 @@ pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
 /// `0` / `off`. The value is trimmed first: `set LARP_UPLOAD_ARENA_SHARED=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
-    value
-        .and_then(|v| v.to_str())
-        .map(str::trim)
-        .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+    crate::flag_enabled_by_default(value)
 }
 
 /// Texture events' upload arenas (`crate::texevents`): one thread makes the

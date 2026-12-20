@@ -388,7 +388,7 @@ fn parameters(layout: &Layout, mip: u32, row_pitch: u32) -> Option<[u32; 24]> {
 
 // Runtime recording only, outside the manifest's LARP_ inputs.
 fn batch_setting(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+    crate::flag_enabled_by_default(value.map(std::ffi::OsStr::new))
 }
 
 fn batch_enabled() -> bool {

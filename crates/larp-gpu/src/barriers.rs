@@ -404,7 +404,7 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
 /// Keep the experiment outside the pipeline manifest's LARP_/VKD3D_ inputs.
 pub(crate) fn scoped_barriers() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VODKA_SCOPED_BARRIERS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| crate::enabled_by_default("VODKA_SCOPED_BARRIERS"))
 }
 
 /// Append only the required layout transitions. In particular, layouts()
@@ -1455,6 +1455,32 @@ pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     // SAFETY: Buffer matches D3D12_BUFFER_BARRIER. Callers hold the
     // resources and the slice through this call on an open list.
     unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Records buffer and texture barriers in a single `ID3D12GraphicsCommandList7::Barrier` call.
+pub(crate) fn record_mixed(list: &HostList, buffers: &[Buffer], textures: &[Texture]) {
+    let mut groups = [D3D12_BARRIER_GROUP::default(); 2];
+    let mut count = 0;
+    if !buffers.is_empty() {
+        groups[count] = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_BUFFER,
+            NumBarriers: buffers.len() as u32,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: buffers.as_ptr().cast() },
+        };
+        count += 1;
+    }
+    if !textures.is_empty() {
+        groups[count] = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_TEXTURE,
+            NumBarriers: textures.len() as u32,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: textures.as_ptr().cast() },
+        };
+        count += 1;
+    }
+    if count > 0 {
+        // SAFETY: native group layouts; callers hold all referenced resources.
+        unsafe { list.list7.Barrier(&groups[..count]) };
+    }
 }
 
 fn card_copy_barriers_before(

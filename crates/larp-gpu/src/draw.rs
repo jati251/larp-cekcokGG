@@ -8997,16 +8997,16 @@ impl State {
     }
 
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
-        if !crate::rr::ready() {
+        if !(p.rr_view || p.rr_hit) || !crate::rr::ready() {
             return;
         }
-        if p.stages.iter().any(|s| s.shader.hash == "71883e40620a567a") {
+        if p.rr_view {
             let words = self.probe_view_words(true, 1, 152, 0, 120);
             if !words.is_empty() {
                 crate::rr::note_view(&words);
             }
         }
-        if p.stages.iter().any(|s| s.shader.hash == "63381c3250b287fa")
+        if p.rr_hit
             && let Some(resource) = self.resolve_table_resource(true, 1, 56)
         {
             crate::rr::note_hit_distance(resource);

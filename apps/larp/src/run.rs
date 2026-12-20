@@ -340,6 +340,11 @@ pub fn run(
     }
     // SAFETY: as above.
     unsafe { larp_loader::phone_exposure::install(&hash, image.base(), image_size) };
+    // Hold the recursive nodes lock across vehicle pool per-object update (+0xbc0380).
+    // SAFETY: as above.
+    if let Err(e) = unsafe { larp_loader::vehicle_pool::install(&hash, image.base(), image_size) } {
+        tracing::warn!("vehicle_pool: not applied: {e}");
+    }
     // Optional console preset override (e.g. LARP_CONSOLE_PRESET=ps5_pro).
     // Pool sizing is owned solely by `crate::hooks::capacities()` above.
     if let Some(preset) = larp_loader::console_preset::requested_from_env() {
@@ -358,6 +363,16 @@ pub fn run(
             larp_loader::console_preset::install(&hash, image.base(), image_size, preset)
         } {
             tracing::warn!("console_preset: not applied: {e}");
+        }
+    }
+    // Optional per-setting overrides over whichever `presets.zmt` preset loads (`LARP_GRAPHICS_OVERRIDES`).
+    let gfx_overrides = larp_loader::graphics_settings::requested_from_env();
+    if !gfx_overrides.is_empty() {
+        // SAFETY: image mapped for `image_size`, no title threads running yet.
+        if let Err(e) = unsafe {
+            larp_loader::graphics_settings::install(&hash, image.base(), image_size, gfx_overrides)
+        } {
+            tracing::warn!("graphics_settings: not applied: {e}");
         }
     }
     // RT local shadow atlas unpack & secondary (hair/non-BVH) shadow composite.

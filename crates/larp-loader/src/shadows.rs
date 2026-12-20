@@ -139,7 +139,10 @@ unsafe extern "win64" fn hk_size(
                 let levels = std::mem::transmute::<usize, LevelsFn>(LEVELS_FN.load(Ordering::Acquire));
                 *aux = levels(WIDTH);
             }
-            tracing::info!(slot, width = WIDTH, height = WIDTH * 4, auxiliary = *aux, "shadows: 4K sun shadow atlas requested");
+            static LOGGED_AUX: [OnceLock<()>; 2] = [OnceLock::new(), OnceLock::new()];
+            if LOGGED_AUX[slot as usize].set(()).is_ok() {
+                tracing::info!(slot, width = WIDTH, height = WIDTH * 4, auxiliary = *aux, "shadows: 4K sun shadow atlas requested");
+            }
         }
         *out = [WIDTH, 4 * WIDTH];
     }

@@ -223,9 +223,15 @@ pub use watch::{
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
 
-fn enabled_by_default(name: &str) -> bool {
-    !std::env::var(name).is_ok_and(|value| {
-        let value = value.trim();
-        value == "0" || value.eq_ignore_ascii_case("off")
+pub(crate) fn flag_enabled_by_default(value: Option<&std::ffi::OsStr>) -> bool {
+    value.and_then(|v| v.to_str()).map(str::trim).is_none_or(|v| {
+        v != "0"
+            && !v.eq_ignore_ascii_case("off")
+            && !v.eq_ignore_ascii_case("false")
+            && !v.eq_ignore_ascii_case("no")
     })
+}
+
+pub(crate) fn enabled_by_default(name: &str) -> bool {
+    flag_enabled_by_default(std::env::var_os(name).as_deref())
 }

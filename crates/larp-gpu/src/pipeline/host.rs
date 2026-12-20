@@ -946,6 +946,8 @@ pub(crate) struct HostPipeline {
     built: BuiltPipeline,
     pub(crate) static_data_params: u64,
     pub(crate) rtas_params: u64,
+    pub(crate) rr_view: bool,
+    pub(crate) rr_hit: bool,
 }
 
 impl std::ops::Deref for HostPipeline {
@@ -1135,7 +1137,9 @@ impl HostPipeline {
             });
         }
         let (static_data_params, rtas_params) = derive_static_param_masks(&built.stages);
-        Some(HostPipeline { built, static_data_params, rtas_params })
+        let rr_view = built.stages.iter().any(|s| s.shader.hash == "71883e40620a567a");
+        let rr_hit = built.stages.iter().any(|s| s.shader.hash == "63381c3250b287fa");
+        Some(HostPipeline { built, static_data_params, rtas_params, rr_view, rr_hit })
     }
 }
 

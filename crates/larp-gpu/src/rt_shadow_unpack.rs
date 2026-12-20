@@ -25,9 +25,8 @@ use windows::core::{Interface, s};
 use crate::barriers::{
     ACCESS_COPY_DEST, ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, Buffer,
     SYNC_COMPUTE_SHADING, SYNC_COPY, SYNC_NONE, Texture, WHOLE, around, buffer_barrier, holds,
-    record_buffers, record_textures, uav_around,
+    record_buffers, record_mixed, record_textures, uav_around,
 };
-use crate::host::HostList;
 use crate::hostmem::Pool;
 use crate::object::This;
 
@@ -502,17 +501,15 @@ fn has_duplicate_raw(ptrs: &[*mut core::ffi::c_void]) -> bool {
     false
 }
 
-fn mid_list_srv(list: &HostList, tex: &Arc<crate::resource::HostTexture>) -> Option<Option<[Texture; 2]>> {
-    let layout = list.layout_of_now(tex, 0)?;
+fn srv_pair(tex: &Arc<crate::resource::HostTexture>, layout: u32) -> Option<[Texture; 2]> {
     if holds(layout, ACCESS_SHADER_RESOURCE) {
-        return Some(None);
+        return None;
     }
     let sub = if tex.shape() == [1, 1, 1] { WHOLE } else { [0, 0, 0, 0, 0, 0] };
-    Some(Some(around(&tex.texture, sub, layout, ACCESS_SHADER_RESOURCE)))
+    Some(around(&tex.texture, sub, layout, ACCESS_SHADER_RESOURCE))
 }
 
-fn mid_list_uav(list: &HostList, tex: &Arc<crate::resource::HostTexture>) -> Option<[Texture; 2]> {
-    let layout = list.layout_of_now(tex, 0)?;
+fn uav_pair(tex: &Arc<crate::resource::HostTexture>, layout: u32) -> Option<[Texture; 2]> {
     if tex.shape() == [1, 1, 1] {
         return Some(uav_around(&tex.texture, layout));
     }
@@ -522,10 +519,34 @@ fn mid_list_uav(list: &HostList, tex: &Arc<crate::resource::HostTexture>) -> Opt
     Some(around(&tex.texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_UNORDERED_ACCESS))
 }
 
-fn push_pair(pair: Option<[Texture; 2]>, enter: &mut Vec<Texture>, exit: &mut Vec<Texture>) {
-    if let Some([to, back]) = pair {
-        enter.push(to);
-        exit.push(back);
+struct BarrierBuf {
+    enter: [Texture; 5],
+    exit: [Texture; 5],
+    len: usize,
+}
+
+impl BarrierBuf {
+    fn new() -> Self {
+        // Zeroed `Texture` slots are never read past `self.len`.
+        let empty = unsafe { std::mem::zeroed::<Texture>() };
+        Self { enter: [empty; 5], exit: [empty; 5], len: 0 }
+    }
+
+    fn push(&mut self, pair: Option<[Texture; 2]>) {
+        if let Some([to, back]) = pair {
+            self.enter[self.len] = to;
+            self.exit[self.len] = back;
+            self.len += 1;
+        }
+    }
+
+    fn enter_slice(&self) -> &[Texture] {
+        &self.enter[..self.len]
+    }
+
+    fn exit_reversed(&mut self) -> &[Texture] {
+        self.exit[..self.len].reverse();
+        &self.exit[..self.len]
     }
 }
 
@@ -587,23 +608,32 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
     });
 
     crate::list::with_recording(list_ptr as This, |l, state| {
-        // Resolve mid-list layouts from the open list before allocating or holding resources.
-        let Some(p_pair) = mid_list_srv(l, &packed) else {
-            return Outcome::Nothing;
-        };
-        let Some(t_pair) = mid_list_uav(l, &target) else {
-            return Outcome::Nothing;
-        };
-        let sec_barriers = if let Some((ref pm, _, ref sm, _, ref sa, _)) = sec {
-            let (Some(pm_pair), Some(sm_pair), Some(sa_pair)) =
-                (mid_list_srv(l, pm), mid_list_uav(l, sm), mid_list_srv(l, sa))
+        // Resolve mid-list layouts under a single `entries` lock before allocating or holding resources.
+        let mut barriers = BarrierBuf::new();
+        if let Some((ref pm, _, ref sm, _, ref sa, _)) = sec {
+            let Some([p_lay, t_lay, pm_lay, sm_lay, sa_lay]) =
+                l.layouts0_of_now([&packed, &target, pm, sm, sa])
             else {
                 return Outcome::Nothing;
             };
-            Some((pm_pair, sm_pair, sa_pair))
+            let (Some(t_pair), Some(sm_pair)) = (uav_pair(&target, t_lay), uav_pair(sm, sm_lay)) else {
+                return Outcome::Nothing;
+            };
+            barriers.push(srv_pair(&packed, p_lay));
+            barriers.push(Some(t_pair));
+            barriers.push(srv_pair(pm, pm_lay));
+            barriers.push(Some(sm_pair));
+            barriers.push(srv_pair(sa, sa_lay));
         } else {
-            None
-        };
+            let Some([p_lay, t_lay]) = l.layouts0_of_now([&packed, &target]) else {
+                return Outcome::Nothing;
+            };
+            let Some(t_pair) = uav_pair(&target, t_lay) else {
+                return Outcome::Nothing;
+            };
+            barriers.push(srv_pair(&packed, p_lay));
+            barriers.push(Some(t_pair));
+        }
 
         // Acquire all GPU resources before recording any `keep`/`hold` on `HostList`.
         let Ok(heap_acq) = acquire_heap_slot(&host.device) else {
@@ -635,14 +665,7 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
         l.keep(&target.texture);
         l.note_gpu_work();
 
-        let mut enter = Vec::with_capacity(5);
-        let mut exit = Vec::with_capacity(5);
-        push_pair(p_pair, &mut enter, &mut exit);
-        push_pair(Some(t_pair), &mut enter, &mut exit);
-
-        if let (Some((pm, pmd, sm, smd, sa, sad)), Some((pm_pair, sm_pair, sa_pair)), Some(work)) =
-            (sec, sec_barriers, work_acq)
-        {
+        if let (Some((pm, pmd, sm, smd, sa, sad)), Some(work)) = (sec, work_acq) {
             mark_work_primed(&work);
             if let Some(tok) = work.token {
                 l.hold(Box::new(tok));
@@ -653,10 +676,6 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
             l.keep(&work.work_buf);
             l.keep(&work.counter_buf);
             l.keep(&pipes.zero_buf);
-
-            push_pair(pm_pair, &mut enter, &mut exit);
-            push_pair(Some(sm_pair), &mut enter, &mut exit);
-            push_pair(sa_pair, &mut enter, &mut exit);
 
             let tile_w = (pmd.Width as u32).min(smd.Width as u32);
             let tile_h = pmd.Height.min(smd.Height);
@@ -707,8 +726,7 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
                 ),
             ];
 
-            record_textures(&l.list, &enter);
-            record_buffers(l, &pre_copy);
+            record_mixed(l, &pre_copy, barriers.enter_slice());
 
             let scan_consts = [tile_w, tile_h, max_slots, prim_slots, sec_slots];
             let groups = RESOLVE_MAX_GROUPS.min(max_slots).max(1);
@@ -748,8 +766,7 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
                 l.list.Dispatch(groups, 1, 1);
             }
 
-            exit.reverse();
-            record_textures(&l.list, &exit);
+            record_textures(&l.list, barriers.exit_reversed());
 
             state.host_heaps_lost();
             Outcome::Composited
@@ -759,7 +776,7 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
             srv_tex2d(&host.device, cpu_at(0), &packed.texture, DXGI_FORMAT_R8_UINT);
             uav_tex2d(&host.device, cpu_at(1), &target.texture, DXGI_FORMAT_R8_UINT);
 
-            record_textures(&l.list, &enter);
+            record_textures(&l.list, barriers.enter_slice());
             let consts = [width, height];
             unsafe {
                 l.list.SetDescriptorHeaps(&[Some(heap_acq.heap)]);
@@ -769,8 +786,7 @@ pub fn record_raw(list_ptr: usize, packed_ptr: usize, target_ptr: usize, seconda
                 l.list.SetComputeRootDescriptorTable(1, gpu_at(0));
                 l.list.Dispatch(width.div_ceil(GROUP_UNPACK), height.div_ceil(GROUP_UNPACK), 1);
             }
-            exit.reverse();
-            record_textures(&l.list, &exit);
+            record_textures(&l.list, barriers.exit_reversed());
 
             state.host_heaps_lost();
             Outcome::Unpacked
