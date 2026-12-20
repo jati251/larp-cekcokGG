@@ -1346,15 +1346,15 @@ fn metadata_pending() -> bool {
 /// Cumulative shader-translation and pipeline-blob cache counts since start
 /// (`pending_writes` is the live writer queue depth). Non-destructive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CacheSummary {
+pub(super) struct CacheSummary {
     shader_hits: u64,
     shader_misses: u64,
     shader_store_failures: u64,
     loaded_with_blob: u64,
     made_without: u64,
-    no_entry: u64,
-    damaged: u64,
-    refused: u64,
+    pub(super) no_entry: u64,
+    pub(super) damaged: u64,
+    pub(super) refused: u64,
     written: u64,
     pending_writes: u64,
     write_failed: u64,
@@ -1362,16 +1362,20 @@ struct CacheSummary {
     not_kept_no_room: u64,
 }
 
-/// The first drain may occur either before or after the render-phase fence.
-/// Report cumulative totals at both, without draining counters or flushing the writer.
-pub(super) fn report_cache_reuse(checkpoint: &'static str) {
+pub(super) fn cache_summary() -> CacheSummary {
     let (shader_hits, shader_misses) = crate::shader_cache::counts();
-    let summary = COUNTS.cache_summary(
+    COUNTS.cache_summary(
         (shader_hits, shader_misses, crate::shader_cache::store_failures()),
         LOADED.load(Relaxed),
         MADE.load(Relaxed),
         &REFUSED,
-    );
+    )
+}
+
+/// The first drain may occur either before or after the render-phase fence.
+/// Report cumulative totals at both, without draining counters or flushing the writer.
+pub(super) fn report_cache_reuse(checkpoint: &'static str) {
+    let summary = cache_summary();
     // Normal launcher logs use info. Distinguish a manifest refresh
     // from driver refusals or a cache that cannot be persisted.
     tracing::info!(

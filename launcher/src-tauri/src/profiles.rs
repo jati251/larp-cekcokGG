@@ -100,12 +100,9 @@ fn read_profile(path: &Path) -> Result<ProfileFile> {
     let mut bytes = Vec::new();
     file.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= MAX_PROFILE_BYTES, "invalid-profile");
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    ensure!(
-        bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{'),
-        "invalid-profile"
-    );
-    Ok(serde_json::from_slice(bytes)?)
+    let json = std::str::from_utf8(&bytes)?.trim_start_matches('\u{feff}');
+    ensure!(json.trim_start().starts_with('{'), "invalid-profile");
+    Ok(serde_json::from_str(json)?)
 }
 
 fn validate_selection(config: &Config) -> Result<()> {
@@ -548,6 +545,15 @@ mod tests {
         assert!(edit(base, config.clone(), Action::Select("Missing".into())).is_err());
         assert_eq!(Config::load(base).unwrap(), config);
         assert!(export(config, &base.join("launcher-config.json")).is_err());
+    }
+
+    #[test]
+    fn reads_profile_with_utf8_bom() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.json");
+        let json = r#"{"name":"Test","launch":{},"settings":{}}"#;
+        fs::write(&path, format!("\u{feff}\u{feff}{json}")).unwrap();
+        assert_eq!(read_profile(&path).unwrap().name, "Test");
     }
 
     #[test]
