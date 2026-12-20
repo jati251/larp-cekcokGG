@@ -1247,16 +1247,16 @@ function updateChrome(): void {
   for (const ctrl of document.querySelectorAll<HTMLSelectElement | HTMLInputElement>(
     'select[data-setting], select[data-option], input[data-slider]',
   )) {
-    if (ctrl.dataset.intrinsicDisabled === undefined && ctrl.disabled) {
-      ctrl.dataset.intrinsicDisabled = 'true'
+    if (ctrl.dataset.intrinsicDisabled === undefined) {
+      ctrl.dataset.intrinsicDisabled = ctrl.disabled ? 'true' : 'false'
     }
     ctrl.disabled = gameBusy || ctrl.dataset.intrinsicDisabled === 'true'
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>(
     '[data-seg-kind], [data-action="apply-best-preset"], [data-action="reset-tab"], [data-action="reload-settings"], [data-action="setup-fix"], [data-action="setup-apply-all"], [data-action="setup-recheck"], [data-action="saves-import"], [data-action="saves-browse"], [data-action="check-update"], [data-action="install-update"], [data-pick], [data-clear-path], [data-action="trim-fit"], [data-action="undo-fit"]',
   )) {
-    if (btn.dataset.intrinsicDisabled === undefined && btn.disabled) {
-      btn.dataset.intrinsicDisabled = 'true'
+    if (btn.dataset.intrinsicDisabled === undefined) {
+      btn.dataset.intrinsicDisabled = btn.disabled ? 'true' : 'false'
     }
     btn.disabled = gameBusy || editingProfile || btn.dataset.intrinsicDisabled === 'true'
   }
@@ -1265,8 +1265,8 @@ function updateChrome(): void {
     select.disabled = profBlocked
   }
   for (const btn of document.querySelectorAll<HTMLButtonElement>('#profile-controls button')) {
-    if (btn.dataset.intrinsicDisabled === undefined && btn.disabled) {
-      btn.dataset.intrinsicDisabled = 'true'
+    if (btn.dataset.intrinsicDisabled === undefined) {
+      btn.dataset.intrinsicDisabled = btn.disabled ? 'true' : 'false'
     }
     btn.disabled = profBlocked || btn.dataset.intrinsicDisabled === 'true'
   }
@@ -1340,6 +1340,19 @@ function renderConsoleSelectHtml(id: string): string {
     <div class="select-wrap wide">
       <select id="${id}" class="select-native" data-option="console">
         ${choices.map(([v, l]) => `<option value="${esc(v)}"${config.launch.console === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
+}
+
+function renderConsolePresetSelectHtml(id: string): string {
+  const field = launchFields.find(f => f.key === 'consolePreset')
+  const choices = field?.choices ?? []
+  const current = config.launch.consolePreset || 'auto'
+  return `
+    <div class="select-wrap wide">
+      <select id="${id}" class="select-native" data-option="consolePreset">
+        ${choices.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
     </div>`
@@ -1605,6 +1618,10 @@ function renderQuickGraphicsInner(): string {
     <div class="quick-chip">
       <span class="quick-chip-label">Console</span>
       ${renderConsoleSelectHtml('quick-console')}
+    </div>
+    <div class="quick-chip">
+      <span class="quick-chip-label">${esc(t('Preset'))}</span>
+      ${renderConsolePresetSelectHtml('quick-console-preset')}
     </div>
     <div class="quick-chip">
       <span class="quick-chip-label">Resolution</span>
