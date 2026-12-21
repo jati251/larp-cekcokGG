@@ -1741,7 +1741,8 @@ fn threads_for(logical: usize, physical: usize, explicit: Option<usize>) -> usiz
     } else if logical <= 8 {
         3
     } else {
-        (logical / 2).min(8)
+        // Avoid oversubscribing hybrid/SMT CPUs alongside subrender, dstorage, and submit-ahead.
+        (logical / 3).clamp(3, 6)
     }
 }
 
@@ -3285,8 +3286,8 @@ mod scheduler_tests {
 
     #[test]
     fn frame_pool_sizing_honours_physical_cores_and_overrides() {
-        for (logical, physical, expected) in [(6, 6, 2), (8, 4, 2), (8, 8, 3), (12, 6, 6),
-            (16, 8, 8), (24, 12, 8)]
+        for (logical, physical, expected) in [(6, 6, 2), (8, 4, 2), (8, 8, 3), (12, 6, 4),
+            (16, 8, 5), (24, 12, 6)]
         {
             assert_eq!(threads_for(logical, physical, None), expected);
             assert_eq!(threads_for(logical, physical, Some(7)), 7);

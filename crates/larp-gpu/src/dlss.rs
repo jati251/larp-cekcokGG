@@ -101,6 +101,27 @@ static NOT_USED: OnceLock<String> = OnceLock::new();
 /// Tile edge used by the title's spatial filters and sixteenth-size targets.
 const GRID: i32 = 16;
 
+/// The upscaler explicitly requested in settings (`OWN`, `DLSS`, `FSR`, `XESS`),
+/// or `None` when left at the default auto-selection.
+pub fn requested_upscaler() -> Option<u32> {
+    match ASKED_UPSCALER.load(Relaxed) {
+        DEFAULT => None,
+        u => Some(u),
+    }
+}
+
+/// Whether `LARP_PRELOAD_ALL_UPSCALERS=1` forces eager loading of every
+/// upscaler and frame-generator runtime DLL at startup for live switching.
+pub fn preload_all_runtimes() -> bool {
+    static ALL: OnceLock<bool> = OnceLock::new();
+    *ALL.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_PRELOAD_ALL_UPSCALERS").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "ON" | "true" | "TRUE")
+        )
+    })
+}
+
 /// Whether `upscaler` can answer in this run.
 fn ready(upscaler: u32) -> bool {
     match upscaler {

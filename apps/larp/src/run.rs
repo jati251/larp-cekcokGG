@@ -530,23 +530,41 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
         not_used(&format!("no import {missing}"));
         return Ok(false);
     }
-    // Each upscaler readied by itself: one missing leaves the other.
+    // Load only the requested upscaler runtime (with fallback if unavailable)
+    // to avoid wasting ~156 MB+ of RAM on unused XeSS/FSR DLLs. Set
+    // `LARP_PRELOAD_ALL_UPSCALERS=1` to load every runtime for live switching.
+    let requested = dlss::requested_upscaler();
+    let preload_all = dlss::preload_all_runtimes();
     let mut ready = false;
-    for (upscaler, name, prepared) in [
-        (dlss::DLSS, "DLSS", dlss::prepare()),
-        (dlss::FSR, "FSR", larp_hle::fsr::prepare()),
-        (dlss::XESS, "XeSS", larp_hle::xess::prepare()),
-    ] {
+    let mut dlss_ready = false;
+    let record = |upscaler: u32, name: &str, prepared: Result<String, String>| -> bool {
         match prepared {
             Ok(line) => {
                 println!("dlss           {name}: {line}");
-                ready = true;
+                true
             }
             Err(why) => {
                 println!("dlss           {name} not there: {why}");
                 dlss::missing(upscaler, &why);
+                false
             }
         }
+    };
+    if preload_all || matches!(requested, None | Some(dlss::DLSS)) {
+        dlss_ready = record(dlss::DLSS, "DLSS", dlss::prepare());
+        ready |= dlss_ready;
+    } else {
+        dlss::missing(dlss::DLSS, "not loaded (another upscaler selected; LARP_PRELOAD_ALL_UPSCALERS=1 loads all)");
+    }
+    if preload_all || requested == Some(dlss::FSR) || (!dlss_ready && requested != Some(dlss::OWN) && requested != Some(dlss::XESS)) {
+        ready |= record(dlss::FSR, "FSR", larp_hle::fsr::prepare());
+    } else {
+        dlss::missing(dlss::FSR, "not loaded (another upscaler selected; LARP_PRELOAD_ALL_UPSCALERS=1 loads all)");
+    }
+    if preload_all || requested == Some(dlss::XESS) || (!ready && requested != Some(dlss::OWN)) {
+        ready |= record(dlss::XESS, "XeSS", larp_hle::xess::prepare());
+    } else {
+        dlss::missing(dlss::XESS, "not loaded (another upscaler selected; LARP_PRELOAD_ALL_UPSCALERS=1 loads all)");
     }
     if !ready {
         crate::hooks::upscaler_fallback(image.base(), &mode);

@@ -421,13 +421,25 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 /// each generator's answer, and what frame generation starts with.
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
+    let preload_all = crate::dlss::preload_all_runtimes();
+    let asked_gen = ASKED_GENERATOR.load(Relaxed);
+    let mut dlss_ok = false;
     for generator in Generator::BOTH {
         let found = OFFERED[generator.index()]
             .get_or_init(|| match generator {
                 Generator::Dlss => available_dlss(),
-                Generator::Fsr => available_fsr(),
+                Generator::Fsr => {
+                    if !preload_all && asked_gen != 2 && dlss_ok {
+                        Err("not loaded (DLSS frame generation active; LARP_PRELOAD_ALL_UPSCALERS=1 loads all)".to_owned())
+                    } else {
+                        available_fsr()
+                    }
+                }
             })
             .clone();
+        if generator == Generator::Dlss {
+            dlss_ok = found.is_ok();
+        }
         let name = generator.name();
         lines.push(match found {
             Ok(most) => format!(
