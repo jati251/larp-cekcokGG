@@ -1926,7 +1926,7 @@ pub(crate) fn present(
     // Resolve the old owner before starting another. Both inactive sides
     // keep draining even on the selected generator's zero-count route.
     if next != Some(Generator::Dlss) && running() == Some(Generator::Dlss) {
-        streamline_off();
+        streamline_off(next);
     }
     if next != Some(Generator::Fsr) {
         let mut fsr = held(&PRESENTING);
@@ -2233,9 +2233,15 @@ fn dlss_status(asked: u32, most: u32, recent: Option<u64>) -> String {
     said
 }
 
-/// Streamline's frame generation off, its resources kept.
-fn streamline_off() {
-    crate::streamline::dlssg(false, 1);
+/// A paused frame keeps DLSS-G selected. Switching generators or disabling
+/// generation ends its ownership, even if the last frame was paused.
+fn retain_when_off(next: Option<Generator>) -> bool {
+    next == Some(Generator::Dlss)
+}
+
+/// Leave DLSS-G and ask Streamline to release its resources.
+fn streamline_off(next: Option<Generator>) {
+    crate::streamline::dlssg(false, 1, retain_when_off(next));
     SL_PRESENTS.store(0, Relaxed);
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
@@ -2338,7 +2344,7 @@ fn streamline_frame(
         if SL_WAS_ON.swap(false, Relaxed) {
             tracing::info!(reason, "DLSS frame generation: paused for frame");
         }
-        crate::streamline::dlssg(false, count);
+        crate::streamline::dlssg(false, count, retain_when_off(Some(Generator::Dlss)));
         false
     };
     if plain {
@@ -2585,7 +2591,7 @@ fn streamline_frame(
         );
         rearmed
     } else {
-        let Some(active) = crate::streamline::dlssg(true, count) else {
+        let Some(active) = crate::streamline::dlssg(true, count, true) else {
             return off(&mut earlier, &FAILED[Generator::Dlss.index()], "dlssg_on_failed");
         };
         active
@@ -2838,6 +2844,14 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_pausing_dlss_keeps_streamline_resources() {
+        use super::{Generator, retain_when_off};
+        assert!(retain_when_off(Some(Generator::Dlss)));
+        assert!(!retain_when_off(Some(Generator::Fsr)));
+        assert!(!retain_when_off(None));
+    }
+
     use super::{Arc, AtomicBool, COPY_SLOTS, CopySlot, continuous_interval, copy_slot, dlss_status, recent_presents};
 
     #[test]

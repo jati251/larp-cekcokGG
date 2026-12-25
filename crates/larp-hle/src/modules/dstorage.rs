@@ -544,7 +544,27 @@ const STAGING: u64 = 32 << 20;
 /// winner before `Lanes::start_read` pauses bypasses so in-flight staging drains.
 const MAX_HOL_BYPASS: usize = 4;
 
+fn zlib_reclaim_enabled() -> bool {
+    matches!(
+        std::env::var("LARP_DSTORAGE_ZLIB_RECLAIM")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "on" | "ON" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
+
+fn on_host_ram_pressure(low: bool) {
+    if let Some(scheduler) = SCHEDULER.get() {
+        scheduler.ram_pressure(low);
+    }
+}
+
 struct Lanes {
+    /// Set and consumed under the same lock as the worker sleep predicate.
+    reclaim_zlib: bool,
     lanes: HashMap<u64, Lane>,
     next_id: u64,
     /// Submission order over all queues.
@@ -713,11 +733,11 @@ fn spawn_workers(
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
-    static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
     static STARTED: OnceLock<Option<&'static Scheduler>> = OnceLock::new();
     *STARTED.get_or_init(|| {
         let scheduler = SCHEDULER.get_or_init(|| Scheduler {
             lanes: Mutex::new(Lanes {
+                reclaim_zlib: false,
                 lanes: HashMap::new(),
                 next_id: 0,
                 next_seq: 0,
@@ -776,6 +796,10 @@ fn scheduler() -> Option<&'static Scheduler> {
         );
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
+        if zlib_reclaim_enabled() {
+            tracing::info!("dstorage: LARP_DSTORAGE_ZLIB_RECLAIM enabled");
+            larp_gpu::on_ram_pressure(on_host_ram_pressure);
+        }
         Some(scheduler)
     })
 }
@@ -783,6 +807,21 @@ fn scheduler() -> Option<&'static Scheduler> {
 impl Scheduler {
     fn lock(&self) -> MutexGuard<'_, Lanes> {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Never wait on the present thread. A busy scheduler gets another
+    // sample next second. Queue just one sweep per low-memory interval.
+    fn ram_pressure(&self, low: bool) {
+        if low == inflate_cache::under_pressure() {
+            return;
+        }
+        if !low {
+            inflate_cache::set_pressure(false);
+        } else if let Ok(mut lanes) = self.lanes.try_lock() {
+            inflate_cache::set_pressure(true);
+            lanes.reclaim_zlib = true;
+            self.work.notify_one();
+        }
     }
 
     fn set_staging(&self, size: u64) {
@@ -887,6 +926,13 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize) {
     let _ = set_worker_priority(base, burst);
     let mut lanes = scheduler.lock();
     loop {
+        if lanes.reclaim_zlib {
+            lanes.reclaim_zlib = false;
+            drop(lanes);
+            inflate_cache::release_decoded();
+            lanes = scheduler.lock();
+            continue;
+        }
         let mut job = match lanes.start_for(burst, &scheduler.work) {
             Some(job) => job,
             None => {
@@ -2285,6 +2331,7 @@ mod queue_tests {
 
     fn test_lanes(staging: u64) -> Lanes {
         Lanes {
+            reclaim_zlib: false,
             lanes: HashMap::new(),
             next_id: 0,
             next_seq: 0,

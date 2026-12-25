@@ -4,7 +4,7 @@
 use super::{HRESULT, MEMORY_SOURCE, Request, Scratch, SourceBytes, ZLIB};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const SHARDS: usize = 16;
@@ -94,6 +94,18 @@ struct Spares {
 /// what it kept before the last one at its next output.
 static RELEASES: AtomicU64 = AtomicU64::new(0);
 
+// Only the opt-in scheduler callback changes this flag. Shard and spare
+// locks order any insertion racing the worker's sweep.
+static UNDER_PRESSURE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn under_pressure() -> bool {
+    UNDER_PRESSURE.load(Relaxed)
+}
+
+pub(super) fn set_pressure(low: bool) {
+    UNDER_PRESSURE.store(low, Relaxed);
+}
+
 impl Spares {
     const fn new() -> Self {
         Self { idle: Vec::new(), bytes: 0, releases: 0 }
@@ -152,7 +164,11 @@ fn insert_and_collect(
 ) {
     debug_assert!(retired.is_empty());
     let _ = retired.try_reserve_exact(MAX_ENTRIES);
-    bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit, retired);
+    let mut shard = bucket.lock().unwrap_or_else(|e| e.into_inner());
+    // A miss may have begun before pressure and completed after the sweep.
+    if !under_pressure() {
+        shard.insert(key, decoded.clone(), limit, retired);
+    }
 }
 
 fn allocate_output(
@@ -320,7 +336,7 @@ pub(super) struct Miss(Option<(Key, usize)>);
 /// handle. A new open always receives a fresh generation, even at the same
 /// path and object address. Memory sources can be overwritten between reads.
 pub(super) fn lookup(request: &Request) -> Lookup {
-    lookup_with_limit(request, budget())
+    lookup_with_limit(request, if under_pressure() { 0 } else { budget() })
 }
 
 fn lookup_with_limit(request: &Request, limit: usize) -> Lookup {
@@ -366,7 +382,7 @@ impl Miss {
     pub(super) fn remember_stored(self, bytes: &[u8]) {
         let Some((key, limit)) = self.0 else { return };
         let size = key.size as usize;
-        if bytes.len() > size {
+        if bytes.len() > size || under_pressure() {
             return;
         }
         let mut data = take_spare(size, limit).unwrap_or_default();

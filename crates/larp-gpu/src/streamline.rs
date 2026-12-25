@@ -1107,9 +1107,14 @@ pub(crate) fn stepped_down_max() -> Option<u32> {
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
 /// for the presents after this; given only where it changes. Its resources
 /// are kept while it is off, so it comes back without a stall.
+fn dlssg_key(on: bool, count: u32, retain_when_off: bool) -> u32 {
+    let retain = on || retain_when_off;
+    1 + u32::from(on) * 8 + u32::from(!retain) * 16 + count
+}
+
 /// Returns `Some(active_count)` on success (possibly stepped down to what the
 /// card supports), or `None` if Streamline refused even 1 generated frame.
-pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
+pub(crate) fn dlssg(on: bool, count: u32, retain_when_off: bool) -> Option<u32> {
     let api = api()?;
     let requested = count.max(1);
     let effective = if on {
@@ -1118,7 +1123,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
     } else {
         requested
     };
-    let key = 1 + u32::from(on) * 8 + effective;
+    let key = dlssg_key(on, effective, retain_when_off);
     if GIVEN.load(Relaxed) == key {
         return Some(effective);
     }
@@ -1129,7 +1134,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
             base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
             mode: u32::from(on),
             num_frames_to_generate: try_count,
-            flags: RETAIN_RESOURCES_WHEN_OFF,
+            flags: if on || retain_when_off { RETAIN_RESOURCES_WHEN_OFF } else { 0 },
             dynamic_res_width: 0,
             dynamic_res_height: 0,
             num_back_buffers: 0,
@@ -1159,8 +1164,8 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
                     "Streamline: stepped DLSS-G generated frame count down to what this card supports"
                 );
             }
-            GIVEN.store(1 + u32::from(on) * 8 + try_count, Relaxed);
-            tracing::debug!(on, count = try_count, result, "Streamline: DLSS-G options given");
+            GIVEN.store(dlssg_key(on, try_count, retain_when_off), Relaxed);
+            tracing::debug!(on, count = try_count, retain_when_off, result, "Streamline: DLSS-G options given");
             return Some(try_count);
         }
         if on && try_count > 1 {
@@ -1177,14 +1182,14 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
 /// retries without calling `slDLSSGSetOptions` twice on the same frame (#227).
 ///
 /// This frame calls `slDLSSGSetOptions(Off)` once and leaves `GIVEN` in the off
-/// state; the next present's `dlssg(true, count)` call sees `GIVEN != on` and
+/// state; the next present's `dlssg(true, count, true)` call sees `GIVEN != on` and
 /// re-enables DLSS-G cleanly on frame N+1. Returns the count for that next
 /// request, or `None` if Streamline is unavailable or refused the off call.
 pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
     // A failed off call must also invalidate the cached on state so the
     // next present retries instead of reporting a cache hit.
     GIVEN.store(0, Relaxed);
-    dlssg(false, 1)?;
+    dlssg(false, 1, true)?;
     let requested = count.clamp(1, 3);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     Some(if cap > 0 { requested.min(cap) } else { requested })
@@ -1197,7 +1202,7 @@ pub(crate) fn resizing() {
     if !active() {
         return;
     }
-    let _ = dlssg(false, 1);
+    let _ = dlssg(false, 1, true);
     GIVEN.store(0, Relaxed);
 }
 
@@ -1265,6 +1270,16 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pause_cannot_suppress_a_release() {
+        for count in 1..=3 {
+            assert_ne!(super::dlssg_key(false, count, true), super::dlssg_key(false, count, false));
+            for retain in [false, true] {
+                assert_eq!(super::dlssg_key(true, count, retain), 9 + count);
+            }
+        }
+    }
+
     use super::{dlss_int8_ini, dlss_int8_modes};
 
     #[test]
