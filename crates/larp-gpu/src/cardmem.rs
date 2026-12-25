@@ -366,6 +366,11 @@ impl Pressure {
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
+        // The lowering held: ask for less calm again, at any level. A small
+        // card rarely reaches level 0 (#3040).
+        if self.since_lower != u32::MAX && self.since_lower.is_multiple_of(BOUNCE_FRAMES) {
+            self.bounces = self.bounces.saturating_sub(1);
+        }
         // Use the same floor for raising and recovery. A return to the
         // margin allows levels 4 and 3 to unwind while still holding 2.
         let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor };
@@ -374,8 +379,10 @@ impl Pressure {
             self.hot += 1;
             if self.hot >= RAISE_FRAMES {
                 self.hot = 0;
-                if self.since_lower <= BOUNCE_FRAMES {
+                if self.since_lower < BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
+                    // One lowering is undone once, and earns no decay.
+                    self.since_lower = u32::MAX;
                 }
                 self.level += 1;
                 return Some(self.level);
@@ -392,9 +399,6 @@ impl Pressure {
             self.calm = 0;
             self.level -= 1;
             self.since_lower = 0;
-            if self.level == 0 {
-                self.bounces = self.bounces.saturating_sub(1);
-            }
             return Some(self.level);
         }
         None

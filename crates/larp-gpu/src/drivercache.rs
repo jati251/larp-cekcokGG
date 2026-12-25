@@ -313,11 +313,81 @@ fn probe() -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmMode {
+    Off,
+    Auto,
+    On,
+}
+
+impl WarmMode {
+    fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("0" | "off" | "false" | "no") => Self::Off,
+            Some("1" | "on" | "true" | "yes") => Self::On,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Margin left free when deciding whether auto warm-map may force a blocking
+/// NVIDIA DXCache CRC probe on startup (#4708).
+const RAM_MARGIN: u64 = 2 << 30;
+
+fn fits_in_ram(available: Option<u64>, cache: Option<u64>) -> bool {
+    match (available, cache) {
+        (Some(avail), Some(bytes)) => avail >= bytes.saturating_add(RAM_MARGIN),
+        _ => false,
+    }
+}
+
+fn cache_dir() -> Option<std::path::PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let dir = std::path::PathBuf::from(local).join("NVIDIA").join("DXCache");
+    dir.is_dir().then_some(dir)
+}
+
+fn cache_bytes(dir: &std::path::Path) -> Option<u64> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        if let Ok(meta) = entry.metadata() && meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    Some(total)
+}
+
 pub(crate) fn warm_at_startup() {
+    let mode = WarmMode::parse(std::env::var("LARP_DRIVER_CACHE_WARM").ok().as_deref());
+    if mode == WarmMode::Off {
+        tracing::info!(status = "disabled", "driver shader cache: startup warm-map disabled");
+    }
     let started = Instant::now();
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut views = find();
-    let forced = needs_probe(&views);
+    let forced = match mode {
+        WarmMode::On => true,
+        _ if !needs_probe(&views) => false,
+        WarmMode::Auto => {
+            let cache = cache_dir().and_then(|dir| cache_bytes(&dir));
+            let available = crate::host::available_physical_ram();
+            if !fits_in_ram(available, cache) {
+                tracing::info!(
+                    available_mb = available.map(|b| b >> 20),
+                    cache_mb = cache.map(|b| b >> 20),
+                    margin_mb = RAM_MARGIN >> 20,
+                    "driver shader cache: insufficient or unknown RAM headroom, keeping compiles on workers"
+                );
+                WARM_MAPPED.store(false, Ordering::Relaxed);
+                return;
+            }
+            true
+        }
+        WarmMode::Off => {
+            WARM_MAPPED.store(false, Ordering::Relaxed);
+            return;
+        }
+    };
     let mut status = "already mapped";
     if forced {
         drop(done);
@@ -328,7 +398,7 @@ pub(crate) fn warm_at_startup() {
     done.retain(|view| views.contains(view));
     let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
     let skipped = trim_views(&mut done, &fresh, false, take_out);
-    let mapped = !needs_probe(&done);
+    let mapped = mode != WarmMode::Off && !needs_probe(&done);
     WARM_MAPPED.store(mapped, Ordering::Relaxed);
     tracing::info!(
         forced, status, views = views.len(), mapped_mb = last_mapped_mb(), warm_mapped = mapped,
