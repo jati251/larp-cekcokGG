@@ -1995,7 +1995,7 @@ extern "system" fn layout_copy(layout: *const PlainLayout, to: *mut u8, from: *c
     // SAFETY: as above; the title's caller passes images of the plain size.
     unsafe {
         let bytes = (*layout).slice as usize * (*layout).depth as usize;
-        if to as *const u8 != from && bytes != 0 {
+        if !std::ptr::eq(to, from) && bytes != 0 {
             std::ptr::copy_nonoverlapping(from, to, bytes);
         }
     }

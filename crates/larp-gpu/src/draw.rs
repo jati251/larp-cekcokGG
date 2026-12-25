@@ -259,11 +259,7 @@ fn quad_report(frames: f64) {
 }
 
 /// Default-on runtime optimization flag (mirrors Whiskey's `optimization`).
-pub(crate) fn opt_flag(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| {
-        !matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false")
-    })
-}
+pub(crate) use crate::perf_flags::opt_flag;
 
 #[cfg(feature = "diagnostics")]
 static STAGED_MEMO_HITS: AtomicU64 = AtomicU64::new(0);

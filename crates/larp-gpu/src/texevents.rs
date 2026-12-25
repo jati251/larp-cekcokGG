@@ -3209,14 +3209,19 @@ pub(crate) fn slot_freed(handle: u64) {
         let showed = shows.or(lingering);
         // Under the registry's lock: a making judges the slot under it too.
         let mut freed = freed();
-        if freed.contains_key(&handle) {
-            // Freed again while held back from the pool: the title freed
-            // it twice (must be 0).
-            add(FREED_RENEWED, 1);
-        } else if let Some(hosted) = &showed {
-            freed.insert(handle, Freed { began, frame, showed: hosted.clone() });
-            FREED_COUNT.fetch_add(1, Relaxed);
-            add(FREED_BEGUN, 1);
+        match freed.entry(handle) {
+            std::collections::btree_map::Entry::Occupied(_) => {
+                // Freed again while held back from the pool: the title freed
+                // it twice (must be 0).
+                add(FREED_RENEWED, 1);
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                if let Some(hosted) = &showed {
+                    entry.insert(Freed { began, frame, showed: hosted.clone() });
+                    FREED_COUNT.fetch_add(1, Relaxed);
+                    add(FREED_BEGUN, 1);
+                }
+            }
         }
         showed.is_some()
     });

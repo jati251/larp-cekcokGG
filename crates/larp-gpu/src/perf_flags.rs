@@ -33,6 +33,14 @@ pub(crate) fn flag_opted_in(value: Option<&std::ffi::OsStr>) -> bool {
         .is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on)))
 }
 
+/// Default-on runtime optimization flag (mirrors Whiskey's `optimization`).
+/// Leaves the flag on unless trimmed ASCII-lowercased value is `off`, `0`, or `false`.
+pub(crate) fn opt_flag(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| {
+        !matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false")
+    })
+}
+
 /// Whether a flag's value leaves its optimization on: unset, or anything but
 /// `0` / `off`. The value is trimmed first: `set LARP_UPLOAD_ARENA_SHARED=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.
