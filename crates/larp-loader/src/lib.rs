@@ -22,8 +22,14 @@
 //!    on, pass every thread start and end on to the attached images.
 
 pub mod callhook;
+pub mod ccd_pair_lookup;
 mod console_insn;
 mod crash;
+pub mod cull_area;
+pub mod entity_components;
+pub mod entity_lookup;
+pub mod job_workers;
+pub mod page_transitions;
 mod parachute_guard;
 pub mod console_preset;
 mod detour;
@@ -33,7 +39,10 @@ pub mod hdr_calibration;
 pub mod phone_exposure;
 pub mod ps5_rumble;
 pub mod rt_local_shadows;
+pub mod script_shutdown_gc;
 pub mod shadows;
+mod site_util;
+pub mod spin_fixes;
 pub mod tree_lod;
 pub mod vehicle_notch;
 pub mod vehicle_pool;
