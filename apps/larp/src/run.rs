@@ -426,18 +426,6 @@ pub fn run(
     crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
     crate::weather::install(&hash, image.base());
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
-    // SAFETY: mapped image before title threads start; each installer verifies exact retail bytes.
-    unsafe {
-        let img_size = image.info().size_of_image as usize;
-        larp_loader::job_workers::install(&hash, image.base(), img_size);
-        larp_loader::spin_fixes::install(&hash, image.base(), img_size);
-        larp_loader::ccd_pair_lookup::install(&hash, image.base(), img_size);
-        larp_loader::entity_lookup::install(&hash, image.base(), img_size);
-        larp_loader::script_shutdown_gc::install(&hash, image.base(), img_size);
-        larp_loader::cull_area::install(&hash, image.base(), img_size);
-        larp_loader::entity_components::install(&hash, image.base(), img_size);
-        larp_loader::page_transitions::install(&hash, image.base(), img_size);
-    }
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
