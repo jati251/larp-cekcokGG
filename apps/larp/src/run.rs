@@ -437,6 +437,7 @@ pub fn run(
         larp_loader::cull_area::install(&hash, image.base(), img_size);
         larp_loader::entity_components::install(&hash, image.base(), img_size);
         larp_loader::page_transitions::install(&hash, image.base(), img_size);
+        larp_loader::x3d_fixes::install(&hash, image.base(), img_size);
     }
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
