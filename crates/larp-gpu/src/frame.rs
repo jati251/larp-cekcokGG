@@ -16,7 +16,19 @@ use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
 
+mod framepace;
 pub mod mip_limits;
+
+pub fn set_frame_pacing(on: bool) {
+    framepace::set(on);
+}
+
+pub fn frame_pacing() -> bool {
+    framepace::enabled()
+}
+
+const FLIP: u32 = 2;
+static PACER: Mutex<Option<framepace::Pacer>> = Mutex::new(None);
 
 /// What a wait returns when its time is up first.
 const TIMEOUT: HRESULT = S_FALSE;
@@ -271,10 +283,34 @@ pub(crate) extern "system" fn wait(
         hr = TIMEOUT;
         (Duration::ZERO, Duration::ZERO)
     };
+    let mut adaptive_blocked = Duration::ZERO;
+    if kind == FLIP && !replay && !poll && hr == S_OK && framepace::enabled() {
+        let generating = crate::dlssfg::generated_each() > 0 || crate::xefg::presents();
+        let mut guard = PACER.lock().unwrap_or_else(|e| e.into_inner());
+        if generating {
+            *guard = None;
+        } else {
+            let pacer = guard.get_or_insert_with(framepace::Pacer::default);
+            let now = Instant::now();
+            let interval_us = interval.as_micros().min(u32::MAX as u128) as u32;
+            if let Some(hold) = pacer.arrived(now, interval_us) {
+                let hold = hold.min(limit.saturating_sub(blocked));
+                if !hold.is_zero() {
+                    let (extra, _) = wait_until(now + hold, Instant::now, std::thread::sleep);
+                    adaptive_blocked = extra;
+                }
+                pacer.released(Instant::now());
+            }
+        }
+    } else if kind == FLIP && !framepace::enabled() {
+        if let Ok(mut guard) = PACER.try_lock() {
+            *guard = None;
+        }
+    }
     if hr == S_OK {
         last(kind).fetch_max(tick, Ordering::Relaxed);
     }
-    let wait_us = blocked.as_micros() as u64;
+    let wait_us = blocked.saturating_add(adaptive_blocked).as_micros() as u64;
     crate::framewaits::slept(wait_us);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
     #[cfg(feature = "diagnostics")]
