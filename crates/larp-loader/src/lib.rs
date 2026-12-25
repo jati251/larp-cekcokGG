@@ -46,7 +46,6 @@ pub mod spin_fixes;
 pub mod tree_lod;
 pub mod vehicle_notch;
 pub mod vehicle_pool;
-pub mod x3d_fixes;
 mod hooks;
 pub mod prepare;
 mod after;
