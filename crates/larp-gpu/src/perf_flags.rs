@@ -26,7 +26,7 @@ pub(crate) fn env_opt_in(cell: &OnceLock<bool>, var: &str, label: &str) -> bool 
 /// Whether an opt-in switch's value turns it on: `1`, `on`, `true` or `yes`,
 /// trimmed like [`flag_on`] and case-insensitive. Unset, empty, `0`, `off`
 /// and anything else leave it off.
-fn flag_opted_in(value: Option<&std::ffi::OsStr>) -> bool {
+pub(crate) fn flag_opted_in(value: Option<&std::ffi::OsStr>) -> bool {
     value
         .and_then(|v| v.to_str())
         .map(str::trim)
