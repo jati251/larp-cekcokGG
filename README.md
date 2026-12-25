@@ -2,7 +2,7 @@
 
 ![cekcokGG Banner](assets/banner.png)
 
-# cekcokGG `v0.7.4`
+# cekcokGG `v0.7.6`
 
 <p>
   <a href="README.md"><img src="https://img.shields.io/badge/EN-6366f1?style=for-the-badge" alt="EN" /></a>
@@ -11,7 +11,7 @@
 
 **Windows x64 Xbox Series compatibility layer** (forked from **VODKA** / `larp`) focused on smooth frame rates, lower RAM/VRAM usage, NVIDIA RTX, AMD Radeon, Intel Arc UMA handhelds, experimental Linux (Proton/Wine), and built-in **Bahasa Indonesia (`id-ID`)** localization.
 
-[![Version](https://img.shields.io/badge/version-v0.7.4-6366f1?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.7.6-6366f1?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Proton%2FWine)-0ea5e9?style=flat-square)](#requirements)
 [![GPU](https://img.shields.io/badge/GPU-NVIDIA%20%7C%20AMD%20Radeon%20%7C%20Intel%20Arc-10b981?style=flat-square)](#requirements)
 [![Localization](https://img.shields.io/badge/id--ID-650%2C331%20entries-f59e0b?style=flat-square)](CHANGELOG.md)
@@ -56,18 +56,28 @@
    - **Language:** `English` or `Bahasa Indonesia (Mod)` *(built right into `cekcokgg.exe` — works offline, no extra JSON files needed)*.
    - *(Recommended before first launch)* Click **Prepare Shaders** to reduce in-game stutter.
 
-[↑ Top](#cekcokgg-v072)
+[↑ Top](#cekcokgg-v076)
 
 ---
 
-## What's New in v0.7.2
+## What's New in v0.7.6
 
+- **Smooth Memory & CPU Baseline:** Built on the stabilized `perf/memory-optimization` baseline — tightens default RAM/VRAM caches (including 12 GB GPUs), lazy-loads upscaler DLLs, trims thin workers, and defaults drawn-PSO preload.
+- **25 Audited v0.9.0-rc.1 Engine Ports (cekcokGG UI intact):** Adaptive smooth frame pacing (`#2566`), DLSS-G resource release (`#4814`), opt-in zlib reclaim (`#4699`), pressure backoff decay (`#3040`), driver cache warm RAM gate (`#4708`), AVX2 shadow-memory scans, per-thread watch slots (`#3431`), background Ray Reconstruction conversion prep (`#4471`), non-cascading tiled HDR alias detachment (`#4803`), sparse/rectangle bounds fixes (`#4760`, `#4762`), bounded DirectStorage retries (`#4657`), opt-in secondary sampler mip bias (`#3853`), PlayStation Native input fix (`#4726`), and audio/mount/BOM/barrier fixes.
+- **Major Workspace Refactor & Optimizations:** Extracted **143 inline `#[cfg(test)]` modules (~58,940 lines)** across 73 large files, split `host/twin_sync.rs`, unified `opt_flag`/`flag_opted_in` in `perf_flags.rs`, and eliminated redundant clones, double map lookups, and per-frame allocations (`std::mem::take`, `Vec::append`, `Entry` API, `fill(0)`). Verified with **2,684 passing unit tests** (`0 failed`).
+
+<details>
+<summary>Previous Highlights (v0.7.4 / v0.7.2)</summary>
+
+- **v0.7.4:** RT local shadows (`rt_shadow_denoise.rs`, `rt_shadow_unpack.rs`), `temporal_resolve` Low GI / underwater glass / phone exposure / HDR calibration fixes, 4K sun shadow atlas, tree LOD, PS5/PS5 Pro presets, vehicle pool lock fix, and dynamic overlay version badge.
 - **VODKA v0.7.7+ Engine Ports (zero cache rebuild, cekcokGG UI/id-ID intact):** Ported VRAM wave-1 fixes (`release_back`/owned borrows, ordered drain, DXCache warm-map, `0xC0000374` crash capture), 4 MiB producer-segregated copy slabs with GPU zero-fill, 16 MiB Geometry tile heaps + 32 MiB small card heaps + elastic pager shrink (#3521), copy-slab auto-gate removal, and compact title BLAS spills for 8 GB VRAM cards.
 - **CPU/GPU Wave 2-3 Performance:** Batched texture descriptor remakes, L1 `StagedMemo`, raw SRV fast paths, bundle record caches, adaptive sendprep splitting, lock-free `mips::sent`, async-compute overlap restore, single-flush `CopyBatch`/`CardClock`, ordered barrier coalescing, AVX2+FMA DSP convolver/FFT, 64-bit XMA bit reservoir, and persisted plain-ZLIB DirectStorage store (8 GiB cap).
 - **Shader Policy, Capture & Stability:** `vendor::HostPolicy` GPU quirk centralization, `TranslatorPolicy` + per-profile output-digest keying (5 profiles), Wave32 lane mask / native AMD glass rule, stale RT retirement, nonblocking device-removal diagnostics, native 1440p crash fix, NR/VRAM guardrails, nested shader-prep skip, and PSO crash journal.
 - **HDR Picture & Controller Stick Controls:** Added live HDR peak brightness, black level, brightness, and HUD paper-white controls (Graphics tab + F10) with startup HDR refresh, plus per-stick sensitivity and linear/quadratic response curves (Keybinds tab + F10 Controls).
 - **Auto Perf Alerts (F11), Live Limiter & F10 HDR & FX Split:** Ported Auto Perf Alerts (`auto`/`always`/`off`, dismiss with `F11`) and live `Limiter` diagnosis in F9 & F10; split F10 into `PICTURE` and `HDR & FX` tabs; defaulted Series S Auto upscaler mode to Quality (`2/3` scale).
 - **Launcher VRAM Fit Bar & Named Profiles:** Added GPU architecture detection, live **Approx. VRAM fit** meter with **Trim to fit / Undo**, named & shareable JSON settings profiles (create/rename/delete/import/export), SMT/hybrid audio placement (`#416`), live HAGS check, GPU driver UMD telemetry logging, and updater GET retry.
+
+</details>
 
 <details>
 <summary>Previous Highlights (v0.7.1)</summary>

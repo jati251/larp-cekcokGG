@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.6 — Memory/CPU Baseline, Audited v0.9.0-rc.1 Ports & Workspace Refactor
+
+**Upgrading from v0.7.4?** Keep your existing shader cache and `cekcokGG` launcher/overlay UI settings intact. This release is built on the smooth `perf/memory-optimization` baseline with targeted, audited fixes rather than the lag-regressing full merge.
+
+### Performance & Memory
+- **Memory & Startup Baseline:** Tightened default RAM and VRAM caches (including 12 GB GPUs), lazy-loaded upscaler DLLs, trimmed thin workers, and defaulted drawn PSO preload (`e9e862c6`, `37e803df`).
+- **Frame Pacing & GPU Pressure:** Ported adaptive smooth frame pacing (`#2566`), pressure backoff decay (`#3040`), driver cache warm RAM gate (`#4708`), DLSS-G resource release (`#4814`), and opt-in DirectStorage zlib reclaim (`#4699`).
+- **Hot-Path Optimizations:** Reduced shadow-memory scan work with AVX2, skipped empty global `PRIVATE` lock with range removal on COM release, reused evicted inflate-cache buffers, filtered known views before allocating write-watch intervals, added per-thread watch slots (`#3431`), and prepared the Ray Reconstruction conversion pass in the background (`#4471`).
+- **Allocation & Clippy Cleanups:** Removed redundant COM `heap.clone()` in `rr/convert.rs`, replaced `self.refreshes.drain(..).collect()` with `std::mem::take` in `host.rs`, switched `extend(x.drain(..))` to `append(x)`, switched `contains_key`+`insert`/`get_mut` to `entry(...)` API in `memory.rs` and `texevents.rs`, and replaced manual slice zeroing with `.fill(0)` in the shader optimizer.
+
+### Fixes & Compatibility
+- **GPU & Shader Safety:** Avoided cascading tiled HDR alias detachments (`#4803`), preserved linear samplers beyond the title heap, kept split barrier halves when merge is off, summed rectangle vertex ranges in `u64` (`#4760`), saturated sparse buffer range arithmetic (`#4762`), fixed `VirtualAlloc` commit failure accounting in `wcdemand::LIVE`, and made secondary sampler mip bias opt-in (`#3853`).
+- **HLE, Input, Audio & Pipeline:** Honored Native input when SDL lists a PlayStation controller (`#4726`), bounded DirectStorage retries under transient memory pressure (`#4657`), rejected malformed DualSense lightbar hex before slicing, avoided doubled separators on drive-root mounts, warned with a repair hint when MMCSS registration fails, retained the first history key in UTF-8 BOM files, and kept draining batches after urgent errors so flush acks land.
+- **Reverted Regression:** Reverted the PengVIn 0.3.2 and `x3d_fixes` ports after live testing confirmed they caused severe runtime lag on this branch.
+- **Docs:** Restored `assets/banner.png` in `README.md`.
+
+### Refactor & Verification
+- **Modular Test Extraction:** Extracted **143 inline `#[cfg(test)]` modules (~58,940 lines)** across **73 large files** into sibling `<stem>/<mod>.rs` files (and `<dir>/<mod>.rs` for `mod.rs`), covering `larp-gpu`, `larp-shader`, `larp-hle`, `larp-formats`, `larp-game`, `larp-loader`, and `larp-ultrawide`.
+- **Module Split & Helper Deduplication:** Split prelude batching, twin sync tracking, and send-group planning into `crates/larp-gpu/src/host/twin_sync.rs`, and consolidated `opt_flag` / `flag_opted_in` into `crates/larp-gpu/src/perf_flags.rs`.
+- **Verified:** `cargo check --workspace` passes with 0 errors and 0 warnings; full library unit tests pass (**2,684 passed, 0 failed, 69 ignored** across 7 crates).
+
 ## 0.7.4 — PengVIn Universal Fidelity Ports, Stability Fixes & Default-ON Perf
 
 **Upgrading from v0.7.2?** Keep your existing shader cache; existing CPU VSH5 translations and cached PSO blobs are preserved.
